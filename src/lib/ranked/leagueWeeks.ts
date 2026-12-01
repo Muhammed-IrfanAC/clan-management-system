@@ -33,7 +33,21 @@ export function thForWeek(seasonId: number, wars: readonly { at: number; th: num
   if (count.size) return [...count].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0];
   let latest: { at: number; th: number } | null = null;
   for (const w of wars) if (w.at < start && (!latest || w.at > latest.at)) latest = w;
-  return latest?.th ?? currentTh;
+  return latest?.th ?? (currentTh == null ? null : releasedTh(currentTh, end));
+}
+
+/**
+ * When each TH came out (ms). The TH-now fallback cannot be a TH that did not exist yet that week: an
+ * account first read after upgrading, with no war rows to go by, would otherwise have its older weeks
+ * booked to the new TH (and read on its far less selective league table). Add a row with each release.
+ */
+export const TH_RELEASED_AT: Readonly<Record<number, number>> = { 19: Date.parse('2026-11-16T05:00:00Z') };
+
+/** The highest TH out by `at` (ms): `th` itself unless it was released later, then the one below it. */
+export function releasedTh(th: number, at: number): number {
+  let t = th;
+  while (TH_RELEASED_AT[t] != null && at <= TH_RELEASED_AT[t]) t--;
+  return t;
 }
 
 export function leagueWeekRows(

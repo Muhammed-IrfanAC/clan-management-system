@@ -41,9 +41,11 @@ describe('rankFamily', () => {
       { playerTag: '#UNRANKED', thLevel: 16, leagueTier: 0 },
       { playerTag: '#TOP', thLevel: 15, leagueTier: 31, rating: settled }, // top ~0.1% of TH15s
       { playerTag: '#FORM', thLevel: 18, leagueTier: 30, rating: { ...settled, mean: 1.2 } },
-      { playerTag: '#NEW', thLevel: 15, leagueTier: 31 }, // the same league as #TOP, but no war record
+      // The same league as #TOP, but no war record: the few-wars discount (attack + reliability, −1.6 with
+      // no record since the 2026-11-27 refit) puts an unproven account below a settled one with a lesser league.
+      { playerTag: '#NEW', thLevel: 15, leagueTier: 31 },
     ]);
-    expect(accounts.map((a) => [a.playerTag, a.rank])).toEqual([['#TOP', 1], ['#FORM', 2], ['#NEW', 3], ['#LOW', 4], ['#UNRANKED', null]]);
+    expect(accounts.map((a) => [a.playerTag, a.rank])).toEqual([['#TOP', 1], ['#FORM', 2], ['#LOW', 3], ['#NEW', 4], ['#UNRANKED', null]]);
     expect(accounts[1].skill).toBeCloseTo(attackerSkill(18, 30, settled) + 1.2);
     expect(accounts[4]).toMatchObject({ tier: null, mirrorChance: null, skill: null });
     expect(accounts[0].mirrorChance).toBeGreaterThan(0.9);

@@ -18,6 +18,15 @@ describe('thForWeek', () => {
     expect(thForWeek(WEEK1 - 7 * 86400, wars, 17)).toBe(17); // no war yet at all: the account's TH now
   });
 
+  it('never books a week to a TH that was not out yet', () => {
+    // A TH19 today with no war rows: its weeks before the TH19 release (2026-11-16) were played at TH18.
+    expect(thForWeek(WEEK1, [], 19)).toBe(18);
+    expect(thForWeek(Date.parse('2026-11-09T05:00:00Z') / 1000, [], 19)).toBe(18); // ended at the release
+    expect(thForWeek(Date.parse('2026-11-16T05:00:00Z') / 1000, [], 19)).toBe(19);
+    // Real war rows still win.
+    expect(thForWeek(WEEK1, [{ at: Date.parse('2026-10-20T10:00:00Z'), th: 17 }], 19)).toBe(17);
+  });
+
   it('keeps a week at the old TH when the upgrade came near its end', () => {
     // TH17 most of the week, one TH18 war on the last day — the league was earned as a TH17.
     const late = [

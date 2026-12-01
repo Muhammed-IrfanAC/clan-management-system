@@ -10,6 +10,7 @@ import {
   LEAGUE_SPREAD,
   leagueStrength,
   leagueTopShare,
+  MAX_TH,
   mirrorChance,
   newcomerOffset,
   rateAccounts,
@@ -27,11 +28,11 @@ import { isUnranked } from './leagues';
 const DAY = 86_400_000;
 
 describe('skill', () => {
-  it('weights a league by its TH: cheap where leagues are bunched, extra at TH18', () => {
-    // The top ~0.5% at TH9 (tier 8) and at TH15 (Dragon 30): rarity is cheap where everyone sits in a few leagues.
-    expect(leagueTopShare(9, 8)).toBeCloseTo(leagueTopShare(15, 30)!, 3);
+  it('weights a league by its TH: cheap where leagues are bunched, extra at TH18 and up', () => {
+    // The top ~0.3–0.5% at TH9 (tier 8) and at TH15 (Dragon 30): rarity is cheap where everyone sits in a few leagues.
+    expect(leagueTopShare(9, 8)).toBeCloseTo(leagueTopShare(15, 30)!, 2);
     expect(attackerSkill(9, 8)).toBeLessThan(attackerSkill(15, 30));
-    // TH18 carries its own correction on top of the spread weight.
+    // TH18 and up carry their own correction on top of the spread weight; TH19 shares TH18's.
     expect(leagueWeight(18)).toBeCloseTo(COEFFICIENTS.league + COEFFICIENTS.leagueTh18);
     expect(leagueWeight(18)).toBeGreaterThan(leagueWeight(17));
     expect(leagueWeight(19)).toBe(leagueWeight(18));
@@ -61,20 +62,24 @@ describe('skill', () => {
 
 describe('league strength', () => {
   it('reads a tier as the share of players at that TH in it or above', () => {
-    // TH17 Electro 32+ is the top ~4.4%, TH18 Electro 32+ the top ~34% (fitting data, ClashSpot Nov 2026).
-    expect(leagueTopShare(17, 32)).toBeCloseTo(0.0437, 3);
-    expect(leagueTopShare(18, 32)).toBeCloseTo(0.3409, 3);
-    // The percentile, weighted by how spread out the TH's leagues are (TH17 ×1.10, TH9 ×0.43).
-    expect(leagueStrength(17, 32)).toBeCloseTo(-Math.log10(0.0437) * LEAGUE_SPREAD[17], 2);
+    // Electro 32+ is the top ~3.1% of TH17s, ~19% of TH18s and ~55% of TH19s (ClashSpot 2026-11-27,
+    // after the TH19 release moved the top of TH18 up a level).
+    expect(leagueTopShare(17, 32)).toBeCloseTo(0.0313, 3);
+    expect(leagueTopShare(18, 32)).toBeCloseTo(0.1947, 3);
+    expect(leagueTopShare(19, 32)).toBeCloseTo(0.5464, 3);
+    // The percentile, weighted by how spread out the TH's leagues are (TH17 ×1.19, TH9 ×0.45).
+    expect(leagueStrength(17, 32)).toBeCloseTo(-Math.log10(0.0313) * LEAGUE_SPREAD[17], 2);
     expect(LEAGUE_SPREAD[18]).toBe(1);
-    expect(LEAGUE_SPREAD[9]).toBeCloseTo(0.43, 2);
-    expect(LEAGUE_SPREAD[16]).toBeCloseTo(1.26, 2);
+    expect(LEAGUE_SPREAD[9]).toBeCloseTo(0.445, 2);
+    expect(LEAGUE_SPREAD[16]).toBeCloseTo(1.35, 2);
+    // The same tier is far less rare at TH19 than at TH18.
+    expect(leagueStrength(19, 34)).toBeLessThan(leagueStrength(18, 34));
   });
 
   it('falls back to the family median when the league is unknown and clamps odd THs', () => {
     expect(leagueStrength(16, null)).toBe(UNKNOWN_LEAGUE_STRENGTH);
     expect(leagueStrength(16, 0)).toBe(UNKNOWN_LEAGUE_STRENGTH);
-    expect(leagueStrength(19, 30)).toBe(leagueStrength(18, 30));
+    expect(leagueStrength(20, 30)).toBe(leagueStrength(MAX_TH, 30));
     expect(leagueStrength(5, 3)).toBe(leagueStrength(7, 3));
   });
 });
@@ -82,12 +87,14 @@ describe('league strength', () => {
 describe('baseLogit — parity with the fitting script', () => {
   // Fixtures printed by `scripts/attack-model/model.py --export` from the unrounded fit.
   it.each([
-    [{ attackerTh: 17, defenderTh: 17, leagueTier: 32, cwl: true }, 1.7182],
-    [{ attackerTh: 15, defenderTh: 17, leagueTier: 29, cwl: true }, 0.604],
-    [{ attackerTh: 18, defenderTh: 17, leagueTier: 34, cwl: true }, 2.9784],
-    [{ attackerTh: 12, defenderTh: 15, leagueTier: 20, cwl: false, cleanup: true, secondAttack: true }, -1.316],
-    [{ attackerTh: 16, defenderTh: 17, leagueTier: 31, cwl: false, leagueImputed: true }, 1.6533],
-    [{ attackerTh: 10, defenderTh: 14, leagueTier: 12, cwl: true }, -2.1653],
+    [{ attackerTh: 17, defenderTh: 17, leagueTier: 32, cwl: true }, 1.7106],
+    [{ attackerTh: 15, defenderTh: 17, leagueTier: 29, cwl: true }, 0.5697],
+    [{ attackerTh: 18, defenderTh: 17, leagueTier: 34, cwl: true }, 3.0137],
+    [{ attackerTh: 12, defenderTh: 15, leagueTier: 20, cwl: false, cleanup: true, secondAttack: true }, -1.176],
+    [{ attackerTh: 16, defenderTh: 17, leagueTier: 31, cwl: false, leagueImputed: true }, 1.9689],
+    [{ attackerTh: 10, defenderTh: 14, leagueTier: 12, cwl: true }, -2.2578],
+    [{ attackerTh: 19, defenderTh: 19, leagueTier: 34, cwl: true }, -0.1486],
+    [{ attackerTh: 19, defenderTh: 18, leagueTier: 35, cwl: false }, 2.3022],
   ])('%o → %f', (ctx, logit) => {
     expect(baseLogit(ctx)).toBeCloseTo(logit, 2);
   });
@@ -130,15 +137,15 @@ describe('rating filter — parity with the fitting script', () => {
       { base: 0.9, at: 6 * DAY, attackerTh: 17, cwl: true, tripled: true }, // TH upgrade
       { base: 1.5, at: 40 * DAY, attackerTh: 17, cwl: true, tripled: false },
     ];
-    const expected = [0.640547435895931, 0.4921372896134794, 0.797905095533148, 0.6494219491399313, 0.7892297984523761];
+    const expected = [0.6359407083422377, 0.5146221512219746, 0.7873768654776364, 0.6438069670436867, 0.7914207475208607];
     let r: AccountRating = UNRATED;
     history.forEach((h, i) => {
       const step = stepRating(r, h.base, h);
       expect(step.predicted).toBeCloseTo(expected[i], 10);
       r = step.rating;
     });
-    expect(r.mean).toBeCloseTo(-0.058246636322296985, 10);
-    expect(r.variance).toBeCloseTo(0.1856081206923185, 10);
+    expect(r.mean).toBeCloseTo(-0.13268809989662284, 10);
+    expect(r.variance).toBeCloseTo(0.34692784154695305, 10);
     expect(r.attacks).toBe(5);
   });
 

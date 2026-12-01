@@ -29,6 +29,12 @@ from sklearn.metrics import roc_auc_score
 
 DIR, CLASHSPOT = sys.argv[1], sys.argv[2]
 EXPORT = '--export' in sys.argv[3:]
+TH19_LEAGUE = '--th19-league' in sys.argv[3:]  # fit TH19's own league increment (see design())
+# How a TH19 BASE enters the fit (see design()): 'none' (default) = only through the attacker's TH and the
+# hit-up step; 'up' = an extra cost for hitting UP into one; 'any' = a defender term for every attack on
+# one, mirrors included. Re-test with the TH19 check below as TH19 bases mature.
+DEFENDER_TH19 = next((a.split('=', 1)[1] for a in sys.argv[3:] if a.startswith('--defender-th19=')), 'none')
+assert DEFENDER_TH19 in ('up', 'any', 'none'), DEFENDER_TH19
 BASE_ID, WEEK, ANCHOR = 105000000, 7 * 24 * 3600, 1792386000  # Ranked weeks start Monday 05:00 UTC
 sig = lambda z: 1 / (1 + np.exp(-z))
 
@@ -51,9 +57,28 @@ att['end'] = pd.to_datetime(att.end_time, utc=True).map(lambda x: x.timestamp())
 players = {p['tag']: p for p in json.load(open(f'{DIR}/players.json'))}
 logs = {w['tag']: [(pd.to_datetime(i['endTime'], format='%Y%m%dT%H%M%S.%fZ', utc=True).timestamp(), i.get('battleModifier') or 'none')
                    for i in (w['items'] or [])] for w in json.load(open(f'{DIR}/warlogs.json'))}
+API_WEEKS = sorted({h['leagueSeasonId'] for p in players.values() for h in (p['history'] or [])})
+
+# The weeks the app has kept (ranked_league_weeks, migration 050; export_league_weeks.sql) reach further
+# back than the API's ~5 and cover accounts no longer active. Merged into each account's history; the
+# API's own entry wins for a week both have (they are the same finished week).
+try:
+    _stored = pd.read_csv(f'{DIR}/league_weeks.csv')
+except FileNotFoundError:
+    _stored = None
+    print('(no league_weeks.csv — league history is the API\'s ~5 weeks only; see README)')
+if _stored is not None:
+    for r in _stored.itertuples():
+        p = players.setdefault(r.player_tag, {'tag': r.player_tag, 'history': [], 'currentTierId': None, 'currentTh': None, 'heroes': [], 'stored_only': True})
+        hist = p['history'] = p['history'] or []
+        if not any(h['leagueSeasonId'] == r.league_season_id for h in hist):
+            hist.append({'leagueSeasonId': int(r.league_season_id), 'leagueTierId': int(r.league_tier_id)})
+STORED_TH = {} if _stored is None else {(r.player_tag, int(r.league_season_id)): int(r.th_level) for r in _stored.itertuples() if not pd.isna(r.th_level)}
 history_weeks = sorted({h['leagueSeasonId'] for p in players.values() for h in (p['history'] or [])})
 WINDOW_START = history_weeks[0]
-CURRENT_WEEK = history_weeks[-1] + WEEK
+# The current week comes from the API (it serves every finished week up to the last reset).
+CURRENT_WEEK = API_WEEKS[-1] + WEEK
+FIRST_WEEK = {t: min(h['leagueSeasonId'] for h in p['history']) for t, p in players.items() if p['history']}
 TEST_START = CURRENT_WEEK - 2 * WEEK
 DEV_START = TEST_START - 2 * WEEK
 day = lambda s: pd.Timestamp(s, unit='s').strftime('%Y-%m-%d')
@@ -80,11 +105,13 @@ def tier_at(r):
         return (np.nan, True)
     hist = sorted(p['history'] or [], key=lambda h: h['leagueSeasonId'])
     cur = p['currentTierId'] - BASE_ID if p['currentTierId'] else np.nan
-    if r.t < WINDOW_START:  # older than the history reaches: the earliest known week stands in
-        return ((hist[0]['leagueTierId'] - BASE_ID) if hist else cur, True)
     week = ANCHOR + math.floor((r.t - ANCHOR) / WEEK) * WEEK
     if week >= CURRENT_WEEK:
         return (cur, False)
+    # Older than THIS account's history reaches (each account's kept weeks start where it was first
+    # read): the earliest known week stands in, flagged.
+    if not hist or week < hist[0]['leagueSeasonId']:
+        return ((hist[0]['leagueTierId'] - BASE_ID) if hist else cur, True)
     for h in hist:
         if h['leagueSeasonId'] == week:
             return (h['leagueTierId'] - BASE_ID, False)
@@ -102,41 +129,78 @@ att['tier'], att['imputed'] = [x[0] for x in tiers], [x[1] for x in tiers]
 # and every older miss would look like underperformance. The pre-window stand-in is the earliest
 # history week, observed at the account's TH in its first attack from then on (the app's stand-in is
 # today's tier at today's TH — the same rule).
-first_in_window = att[att.t >= WINDOW_START].groupby('attacker_tag').attacker_th.first()
+_from_first = att[[t >= FIRST_WEEK.get(a, math.inf) for a, t in zip(att.attacker_tag, att.t)]]
+first_in_window = _from_first.groupby('attacker_tag').attacker_th.first()
 att['league_th'] = [first_in_window.get(r.attacker_tag, players.get(r.attacker_tag, {}).get('currentTh') or r.attacker_th)
                     if r.imputed and np.isnan(r.attacker_league_tier_id) else r.attacker_th for r in att.itertuples()]
 
-cs = {int(k): np.array(v, dtype=float) for k, v in json.load(open(CLASHSPOT)).items()}
+def _load_counts(path):
+    return {int(k): np.array(v, dtype=float) for k, v in json.load(open(path)).items()}
 
 
-def league_pct(th, tier):
-    """−log10 of the share of players at this TH in this tier or above (0 = all, 1 = top 10%, 2 = top 1%)."""
-    c = cs.get(int(min(max(th, 7), 18)))
-    if c is None or np.isnan(tier) or tier < 1:
-        return np.nan
-    return min(3.5, -math.log10(max(c[int(min(tier, 36)) - 1:].sum() / c.sum(), 1e-6)))
-
-
-def _tier_sd(th):
-    p = cs[th] / cs[th].sum()
+def _tier_sd(c):
+    p = c / c.sum()
     t = np.arange(1, 37)
     mean = (t * p).sum()
     return math.sqrt(((t - mean) ** 2 * p).sum())
+
+
+# League ERAS. A TH release moves the top of the old max TH up a level (TH19, 2026-11-16: Legend III+
+# went from the top 2.6% of TH18s to the top 0.19%), so a tier is read against the population of its
+# own time: `--previous <older.json>@<ISO time>` keeps the older ClashSpot snapshot for everything before
+# that time, CLASHSPOT for everything from it. Without it, CLASHSPOT is used throughout.
+_prev = next((a.split('=', 1)[1] if '=' in a else sys.argv[sys.argv.index(a) + 1] for a in sys.argv[3:] if a.startswith('--previous')), None)
+ERAS = [(-math.inf, _load_counts(CLASHSPOT))]
+if _prev:
+    _path, _when = _prev.rsplit('@', 1)
+    ERAS = [(-math.inf, _load_counts(_path)), (pd.Timestamp(_when).timestamp(), ERAS[0][1])]
+cs = ERAS[-1][1]  # the current population
+# The spread is in units of ONE fixed TH18 spread (the oldest snapshot's), so the league coefficient means
+# the same thing in every era.
+SPREAD_REF = _tier_sd(ERAS[0][1][18])
+# The highest TH with its own ClashSpot counts; a higher TH (a release newer than the snapshot) reads its
+# tiers on this one's — refresh the snapshot after a release (README).
+MAX_TH = max(cs)
+TOP_TH = int(max(att.attacker_th.max(), MAX_TH))
+print(f'ClashSpot counts up to TH{MAX_TH} ({len(ERAS)} era(s)' + (f', switch {day(ERAS[1][0])}' if len(ERAS) > 1 else '') +
+      f'); highest TH attacking: TH{int(att.attacker_th.max())}')
+# The first sighting of each TH in our wars: no week before it can be booked to that TH (an account first
+# read after an upgrade, with no war rows to book its older weeks by, would otherwise get today's TH).
+TH_SEEN = att.groupby('attacker_th').t.min().to_dict()
+
+
+def max_th_in_week(week):
+    return max([th for th, t in TH_SEEN.items() if t < week + WEEK] or [0])
+
+
+def era_counts(t):
+    return [c for start, c in ERAS if t >= start][-1]
+
+
+def league_pct(th, tier, t=math.inf):
+    """−log10 of the share of players at this TH in this tier or above (0 = all, 1 = top 10%, 2 = top 1%)."""
+    counts = era_counts(t)
+    c = counts.get(int(min(max(th, 7), max(counts))))
+    if c is None or np.isnan(tier) or tier < 1:
+        return np.nan
+    return min(3.5, -math.log10(max(c[int(min(tier, 36)) - 1:].sum() / c.sum(), 1e-6)))
 
 
 # How spread out each TH's leagues are, relative to TH18. At TH9 nearly everyone sits in a few leagues
 # (SD 1.15 tiers), so a few steps up is already the top 1%; at TH15–18 players spread over ~10 leagues.
 # The percentile is weighted by this, so "top 1%" counts for less where it is cheap. On held-out weeks
 # this beat the plain percentile, a standard score and "steps above the median" (2026-11-04 data).
-SPREAD = {th: _tier_sd(th) / _tier_sd(18) for th in cs}
+SPREADS = [{th: _tier_sd(c) / SPREAD_REF for th, c in counts.items()} for _, counts in ERAS]
+SPREAD = SPREADS[-1]
 
 
-def league_strength(th, tier):
+def league_strength(th, tier, t=math.inf):
     """The league feature: the percentile, weighted by the TH's league spread (mirrors leagueStrength in attackModel.ts)."""
-    return league_pct(th, tier) * SPREAD[int(min(max(th, 7), 18))]
+    i = max(k for k, (start, _) in enumerate(ERAS) if t >= start)
+    return league_pct(th, tier, t) * SPREADS[i][int(min(max(th, 7), max(ERAS[i][1])))]
 
 
-att['lp'] = [league_strength(r.league_th, r.tier) for r in att.itertuples()]
+att['lp'] = [league_strength(r.league_th, r.tier, r.t) for r in att.itertuples()]
 
 # Heroes relative to the best of our accounts at the same TH — current profiles only, so used only
 # when the attack was made at the account's current TH. (Tested; adds nothing. Kept for re-checks.)
@@ -170,7 +234,10 @@ def design(d, league=True, heroes=False):
     cols = {
         'intercept': np.ones(len(d)),
         'up_down': up < 0, 'up_1': up == 1, 'up_2': up == 2, 'up_3': up == 3, 'up_4p': up >= 4,
-        **{f'th_{k}': np.minimum(np.maximum(th, 11), 18) == k for k in [11, 12, 13, 14, 15, 16, 18]},
+        **{f'th_{k}': np.maximum(th, 11) == k for k in [11, 12, 13, 14, 15, 16]},
+        # TH18 and up share th_18; TH19 adds th_19 ON TOP of it, so with little TH19 data the ridge
+        # penalty shrinks a TH19 toward a TH18 (the nearest known case) rather than toward the TH17 reference.
+        'th_18': th >= 18, 'th_19': th >= 19,
         'low_th_up2p': (th <= 14) & (up >= 2),
         'cwl': d.kind.values == 'cwl', 'cleanup': d.label.values == 'cleanup', 'second': d.nth.values >= 1,
     }
@@ -179,12 +246,27 @@ def design(d, league=True, heroes=False):
         # TH18's own league correction: its leagues are squeezed between a high floor (defences carry a
         # TH18 up) and the Legend I ceiling, so the spread weight undersells them; the fit nearly doubles
         # the TH18 weight (0.47 -> 0.88), held-out neutral (2026-11-04 data).
-        th18 = np.minimum(d.league_th.values, 18) >= 18
+        # TH19 (2026-11 release) shares it: its leagues are squeezed under the same ceiling, even more so.
+        # Its own increment was tried on the 2026-11-27 data (138 TH19 attacks, 22 accounts) and drove
+        # TH19's league weight to ≤ 0 — not identifiable yet. Re-test with TH19_LEAGUE once it has more wars.
+        lth = d.league_th.values
         cols.update({'league': lp, 'league_x_up': lp * (up > 0), 'league_x_imputed': lp * d.imputed.values, 'imputed': d.imputed.values,
-                     'league_x_th18': lp * th18})
+                     'league_x_th18': lp * (lth >= 18)})
+        if TH19_LEAGUE:
+            cols['league_x_th19'] = lp * (lth >= 19)
     if heroes:
         h = d.hero.values
         cols.update({'hero': np.nan_to_num(h - 0.9, nan=0.0), 'hero_missing': np.isnan(h)})
+    # A TH19 BASE. th_19 belongs to the attacker, so by default a TH19 base is no harder to hit up into
+    # than a TH18 one. Tested on the 2026-11-27 data and NOT adopted: fresh hits up into a TH19 tripled
+    # 22 of 26 from TH18s (early TH19 bases are mostly TH18 defences), and on the TH19 check 'none' scored
+    # 0.659 on hits up against 0.679 ('up') and 0.687 ('any'), 17 attacks. Expect that to change as TH19
+    # bases max out.
+    defender = th + up
+    if DEFENDER_TH19 == 'up':
+        cols['up_into_19'] = (up > 0) & (defender >= 19)
+    elif DEFENDER_TH19 == 'any':
+        cols['def_19'] = defender >= 19
     names = list(cols)
     return np.column_stack([np.asarray(cols[k], dtype=float) for k in names]), names
 
@@ -216,7 +298,10 @@ CARRY_WEEKS = 8
 ANCHOR_WEEK = lambda t: ANCHOR + math.floor((t - ANCHOR) / WEEK) * WEEK
 _X0, _n0 = design(df, league=True)
 _b0 = dict(zip(_n0, fit(_X0, y, pd.factorize(df.attacker_tag)[0])))
-league_weight = lambda th: _b0['league'] + (_b0['league_x_th18'] if th >= 18 else 0)
+league_weight = lambda th: _b0['league'] + (_b0['league_x_th18'] if th >= 18 else 0) + (_b0.get('league_x_th19', 0) if th >= 19 else 0)
+# The carry divides by these: a weight near zero would blow a carried standing up.
+_weights = {th: league_weight(th) for th in range(7, TOP_TH + 1)}
+assert min(_weights.values()) > 0.1, f'a league weight is near zero, the carry would blow up: {_weights}'
 # Each week is booked to the TH held for most of it (the most common TH of its attacks, ties to the
 # lower one): an upgrade late in a week would otherwise move a league earned at the old TH to the new.
 _th_week = df.assign(week=df.t.map(ANCHOR_WEEK)).groupby(['attacker_tag', 'week']).attacker_th.agg(
@@ -231,9 +316,9 @@ for tag, p in players.items():
         w, tier = h['leagueSeasonId'], h['leagueTierId'] - BASE_ID
         own = [th for ww, th in known if ww == w]  # the week's own TH, else the last one before it
         before = own or [th for ww, th in known if ww < w]
-        th = before[-1] if before else (p.get('currentTh') or 0)
+        th = before[-1] if before else min(STORED_TH.get((tag, w)) or p.get('currentTh') or 0, max_th_in_week(w))
         if th and tier > 0:
-            STANDINGS.setdefault(tag, []).append((w, league_weight(th) * league_strength(th, tier)))
+            STANDINGS.setdefault(tag, []).append((w, league_weight(th) * league_strength(th, tier, w)))
 
 
 def carry_lp(frame):
@@ -368,6 +453,26 @@ test, test_mask = period(TEST_START, float('inf'), chosen)
 report(f'TEST from {day(TEST_START)} (settings frozen from dev, scored once)', test, test_mask)
 print('rating settings = (prior variance, drift per 30 days, TH-upgrade variance, regular-war weight)')
 
+# ------------------------------------------------------------------ TH19 check
+# The test period above cannot score anything TH19 (its base is fitted before the release), so TH19 is
+# checked on its own: fit on everything before TH19_CHECK_START, score attacks from then on that involve
+# a TH19 — by a TH19 (mirror or down) or onto one (a hit-up). Compare --defender-th19=up|any|none.
+TH19_CHECK_START = ANCHOR + 5 * WEEK  # 2026-11-23 05:00 UTC, the second Ranked week after the release
+_t19 = df.t.values < TH19_CHECK_START
+_X19, _ = design(df, league=True)
+_z19 = _X19 @ fit(_X19[_t19], y[_t19], pd.factorize(df.attacker_tag[_t19])[0])
+_p19 = run_filter(df, _z19, *chosen['base + league'])[0]
+_dth = df.attacker_th.values + df.up.values
+_after = ~_t19
+print(f'\n== TH19 check from {day(TH19_CHECK_START)} (fitted before it; --defender-th19={DEFENDER_TH19}), base + league + rating')
+for _name, _m in [('every attack involving a TH19', _after & ((df.attacker_th.values >= 19) | (_dth >= 19))),
+                  ('  TH19 at mirror', _after & (df.attacker_th.values >= 19) & (_dth >= 19)),
+                  ('  hit up into a TH19', _after & (df.attacker_th.values < 19) & (_dth >= 19)),
+                  ('  TH19 hitting down', _after & (df.attacker_th.values >= 19) & (_dth < 19))]:
+    if _m.any():
+        _mm = metrics(_p19, _m)
+        print(f'{_name:<32} log loss {_mm["logloss"]:.4f}  predicted {_p19[_m].mean():.2f} vs tripled {y[_m].mean():.2f}  n {_mm["n"]}')
+
 # ------------------------------------------------------------------ the app's rating: 60-day window + newcomer penalty
 # The app rebuilds each rating from the last RATING_WINDOW_DAYS of attacks on every load, and an
 # account new to our wars underperforms its TH + league in its first attacks (77% vs 83% predicted
@@ -378,13 +483,31 @@ print('rating settings = (prior variance, drift per 30 days, TH-upgrade variance
 RATING_WINDOW_DAYS = 60
 NEWCOMER_GRID = list(itertools.product([0.2, 0.4, 0.6, 0.8, 1.0], [1.5, 2, 3, 4, 6, 10]))
 NEWCOMER_TOLERANCE = 0.0005
-HP_APP = chosen['base + league']
+
+
+
+def _setting(flag):
+    """`--flag=a,b,…` as a tuple of floats, or None."""
+    v = next((a.split('=', 1)[1] for a in sys.argv[3:] if a.startswith(flag + '=')), None)
+    return tuple(float(x) for x in v.split(',')) if v else None
+
+
+# The filter settings the APP ships, when they are not the dev-tuned ones: `--rating=prior,drift,bump,w_reg`
+# and `--newcomer=size,fade`. The 2026-11-27 refit ships --rating=0.4,0,0.3,1 --newcomer=0.6,4: the dev
+# grid's pick (0.6, 0.05, 0, 1) was no better held out, while a 60-day-window grid over prior × regular-war
+# weight preferred w_reg 1 at every prior and prior 0.4 on both periods (dev 0.4139 → 0.4117, test
+# 0.4363 → 0.4339 vs 0.2 / 0.5). The reliability part and the export then use exactly these.
+HP_APP = _setting('--rating') or chosen['base + league']
 Xw, _ = design(df, league=True)
 z_dev = Xw @ fit(Xw[df.t.values < DEV_START], y[df.t.values < DEV_START], pd.factorize(df.attacker_tag[df.t.values < DEV_START])[0])
 z_test = Xw @ fit(Xw[df.t.values < TEST_START], y[df.t.values < TEST_START], pd.factorize(df.attacker_tag[df.t.values < TEST_START])[0])
 dev_scores = {nc: metrics(run_windowed(z_dev, DEV_START, TEST_START, HP_APP, nc, RATING_WINDOW_DAYS), dev_mask)['logloss'] for nc in [(0.0, 1.0)] + NEWCOMER_GRID}
 best_dev = min(dev_scores.values())
 NEWCOMER = max((nc for nc in NEWCOMER_GRID if dev_scores[nc] <= best_dev + NEWCOMER_TOLERANCE), key=lambda nc: (nc[1], -dev_scores[nc]))
+if _setting('--newcomer'):
+    NEWCOMER = _setting('--newcomer')
+    if NEWCOMER not in dev_scores:
+        dev_scores[NEWCOMER] = metrics(run_windowed(z_dev, DEV_START, TEST_START, HP_APP, NEWCOMER, RATING_WINDOW_DAYS), dev_mask)['logloss']
 p_none = run_windowed(z_test, TEST_START, float('inf'), HP_APP, (0.0, 1.0), RATING_WINDOW_DAYS)
 p_new = run_windowed(z_test, TEST_START, float('inf'), HP_APP, NEWCOMER, RATING_WINDOW_DAYS)
 print(f'\n== the app\'s rating ({RATING_WINDOW_DAYS}-day window), newcomer penalty size {NEWCOMER[0]} fading over {NEWCOMER[1]} attacks')
@@ -416,7 +539,7 @@ if ms is not None:
             continue
         lth = first_in_window.get(r.player_tag, r.th_level) if imputed else r.th_level
         miss_rows += [{'attacker_tag': r.player_tag, 't': r.t, 'attacker_th': r.th_level, 'kind': r.kind, 'up': 0, 'label': 'fresh', 'nth': 0,
-                       'tier': tier, 'imputed': imputed, 'league_th': lth, 'lp': league_strength(lth, tier), 'hero': np.nan, 'y': 0.0, 'miss': True}] * int(r.missed)
+                       'tier': tier, 'imputed': imputed, 'league_th': lth, 'lp': league_strength(lth, tier, r.t), 'hero': np.nan, 'y': 0.0, 'miss': True}] * int(r.missed)
     slots = pd.concat([df.assign(miss=False), pd.DataFrame(miss_rows)], ignore_index=True).sort_values('t', kind='stable').reset_index(drop=True)
     slots.loc[slots.miss, 'lp'] = carry_lp(slots[slots.miss])
     sY, sT, sTAG, sTH, sKIND, sMISS = (slots[c].values for c in ['y', 't', 'attacker_tag', 'attacker_th', 'kind', 'miss'])
@@ -464,7 +587,7 @@ if ms is not None:
     print('  combined discount by attacks in the window: ' + ', '.join(f'{n}: {newcomer_offset(n, NEWCOMER) + newcomer_offset(n, RELIABILITY):+.2f}' for n in [0, 3, 6, 10, 20, 30, 45, 60]))
 
 if EXPORT:
-    HP = chosen['base + league']
+    HP = HP_APP  # the shipped settings (--rating), else the dev-tuned ones
     X, names = design(df, league=True)
     beta = fit(X, y, pd.factorize(df.attacker_tag)[0])
     fails = df[df.stars < 3]
@@ -488,13 +611,14 @@ if EXPORT:
   up2: {c['up_2']},
   up3: {c['up_3']},
   up4Plus: {c['up_4p']},
-  th: {{ 11: {c['th_11']}, 12: {c['th_12']}, 13: {c['th_13']}, 14: {c['th_14']}, 15: {c['th_15']}, 16: {c['th_16']}, 17: 0, 18: {c['th_18']} }} as Record<number, number>,
+  th: {{ 11: {c['th_11']}, 12: {c['th_12']}, 13: {c['th_13']}, 14: {c['th_14']}, 15: {c['th_15']}, 16: {c['th_16']}, 17: 0, 18: {c['th_18']}, 19: {round(c['th_18'] + c['th_19'], 4)} }} as Record<number, number>,
   lowThUp2Plus: {c['low_th_up2p']},
   cwl: {c['cwl']},
   cleanup: {c['cleanup']},
   secondAttack: {c['second']},
   league: {c['league']},
   leagueTh18: {c['league_x_th18']},
+  leagueTh19: {c.get('league_x_th19', 0)},
   leagueOnHitUp: {c['league_x_up']},
   leagueImputed: {c['league_x_imputed']},
   imputed: {c['imputed']},
@@ -504,7 +628,7 @@ RELIABILITY = {{ penalty: {RELIABILITY[0]}, fadeAttacks: {RELIABILITY[1]} }}
 FAIL_STARS = {{ upToTwo: {fail(fails.up <= 2)}, threeOrMore: {fail(fails.up >= 3)} }}
 UNKNOWN_LEAGUE_STRENGTH = {unknown}""")
     print('\nparity fixtures for attackModel.test.ts (baseLogit):')
-    for args in [(17, 17, 32, True), (15, 17, 29, True), (18, 17, 34, True), (12, 15, 20, False, True, True), (16, 17, 31, False, False, False, True), (10, 14, 12, True)]:
+    for args in [(17, 17, 32, True), (15, 17, 29, True), (18, 17, 34, True), (12, 15, 20, False, True, True), (16, 17, 31, False, False, False, True), (10, 14, 12, True), (19, 19, 34, True), (19, 18, 35, False)]:
         print(f'  {args} → {fixture(*args)}')
 
     # the rating filter on a fixed synthetic history (base logits given), for stepRating parity
