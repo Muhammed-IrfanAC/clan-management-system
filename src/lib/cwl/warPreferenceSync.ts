@@ -2,15 +2,17 @@ import { supabase } from '@/lib/supabase';
 import { fetchFromCoCOptional, type CoCPlayer } from '@/lib/coc-api';
 
 /**
- * Refresh the in-game war preference ("in" | "out", migration 047) of every account signed into a
- * CWL season that is still running — a step of the full sync, after the CWL poll has stored each
- * clan's signup list (`cwl_group_clans.is_own`).
+ * Refresh the in-game war preference ("in" | "out", migration 047) — a step of the full sync, after the
+ * CWL poll has stored each clan's signup list (`cwl_group_clans.is_own`). Two sets of accounts:
+ * - every account signed into a CWL season that is still running (the war planner's next-war opt-out);
+ * - while a season is being drafted (`planning` / `transfers_pending`), every active family account:
+ *   leadership asks those who do not want to play CWL to opt out in game, and the draft ignores them.
  *
  * The preference is only on the per-player profile, one CoC call per account, so the refresh is
- * bounded three ways: only CWL signups (nothing outside CWL week), only accounts not checked in the
- * last REFRESH_AFTER_MS (oldest first), and only while the sync's deadline allows. Whatever is left
- * is picked up by the next sync. Accounts we have no row for (signed up, then left the clan before
- * we ever synced them) are skipped — there is nowhere to store it, and they are gone anyway.
+ * bounded three ways: only those accounts, only ones not checked in the last REFRESH_AFTER_MS (oldest
+ * first), and only while the deadline allows. Whatever is left is picked up by the next sync. Accounts
+ * we have no row for (signed up, then left the clan before we ever synced them) are skipped — there is
+ * nowhere to store it, and they are gone anyway.
  *
  * Writes touch only the two preference columns, in one grouped UPDATE per value — never an upsert,
  * which could write the rest of the row.
@@ -18,11 +20,14 @@ import { fetchFromCoCOptional, type CoCPlayer } from '@/lib/coc-api';
 const REFRESH_AFTER_MS = 10 * 60_000;
 const CONCURRENCY = 5;
 
-export async function refreshWarPreferences(opts: { deadline: number }): Promise<{ checked: number; out: number; remaining: number }> {
-  const { data: seasons, error: seasonErr } = await supabase.from('cwl_seasons').select('id').neq('status', 'completed');
+type RefreshResult = { checked: number; out: number; remaining: number };
+const NOTHING: RefreshResult = { checked: 0, out: 0, remaining: 0 };
+
+export async function refreshWarPreferences(opts: { deadline: number }): Promise<RefreshResult> {
+  const { data: seasons, error: seasonErr } = await supabase.from('cwl_seasons').select('id, status').neq('status', 'completed');
   if (seasonErr) throw seasonErr;
   const seasonIds = (seasons || []).map((s) => s.id as string);
-  if (seasonIds.length === 0) return { checked: 0, out: 0, remaining: 0 };
+  if (seasonIds.length === 0) return NOTHING;
 
   const { data: signups, error: signupErr } = await supabase
     .from('cwl_group_clans')
@@ -30,19 +35,31 @@ export async function refreshWarPreferences(opts: { deadline: number }): Promise
     .in('season_id', seasonIds)
     .eq('is_own', true);
   if (signupErr) throw signupErr;
-  const tags = [
-    ...new Set(((signups as { members: { tag: string }[] }[]) || []).flatMap((s) => s.members.map((m) => m.tag))),
-  ];
-  if (tags.length === 0) return { checked: 0, out: 0, remaining: 0 };
+  const tags = new Set(((signups as { members: { tag: string }[] }[]) || []).flatMap((s) => s.members.map((m) => m.tag)));
 
-  const { data: accounts, error: accErr } = await supabase
-    .from('player_accounts')
-    .select('player_tag, war_preference_checked_at')
-    .in('player_tag', tags);
-  if (accErr) throw accErr;
+  if ((seasons || []).some((s) => s.status === 'planning' || s.status === 'transfers_pending')) {
+    const { data: active, error } = await supabase.from('player_accounts').select('player_tag').eq('status', 'active');
+    if (error) throw error;
+    for (const a of (active as { player_tag: string }[]) || []) tags.add(a.player_tag);
+  }
+  return refreshWarPreferencesFor([...tags], { deadline: opts.deadline });
+}
 
-  const staleBefore = Date.now() - REFRESH_AFTER_MS;
-  const due = ((accounts as { player_tag: string; war_preference_checked_at: string | null }[]) || [])
+/** Re-read the war preference of these accounts (those not read in the last `freshForMs`, oldest first). */
+export async function refreshWarPreferencesFor(tags: string[], opts: { deadline: number; freshForMs?: number }): Promise<RefreshResult> {
+  if (tags.length === 0) return NOTHING;
+  const accounts: { player_tag: string; war_preference_checked_at: string | null }[] = [];
+  for (let i = 0; i < tags.length; i += 200) {
+    const { data, error: accErr } = await supabase
+      .from('player_accounts')
+      .select('player_tag, war_preference_checked_at')
+      .in('player_tag', tags.slice(i, i + 200));
+    if (accErr) throw accErr;
+    accounts.push(...((data as typeof accounts) || []));
+  }
+
+  const staleBefore = Date.now() - (opts.freshForMs ?? REFRESH_AFTER_MS);
+  const due = accounts
     .filter((a) => !a.war_preference_checked_at || new Date(a.war_preference_checked_at).getTime() < staleBefore)
     .sort((a, b) => (a.war_preference_checked_at ?? '').localeCompare(b.war_preference_checked_at ?? ''))
     .map((a) => a.player_tag);

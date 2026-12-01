@@ -11,6 +11,7 @@ import { supabase } from '@/lib/supabase';
 import { normalizeLeagueTier } from './leagues';
 import { AWAY_MIN_WARS, AWAY_WINDOW_DAYS, onLeaderboard, rankFamily, type FamilyRanking, type FamilyStrengthAccount } from './familyStrength';
 import { loadAccountHistory } from './ratingLoad';
+import type { AccountRating } from './attackModel';
 
 type AccountRow = {
   player_tag: string;
@@ -80,6 +81,12 @@ export async function cwlSignupTags(): Promise<Set<string>> {
 }
 
 export async function loadFamilyStrength(): Promise<FamilyRanking & { accounts: FamilyStrengthAccount[] }> {
+  const { cuts, goats, accounts } = await loadFamilyStrengthWithRatings();
+  return { cuts, goats, accounts };
+}
+
+/** The ranking plus each account's full rating (mean AND variance), for callers that predict attacks. */
+export async function loadFamilyStrengthWithRatings(): Promise<FamilyRanking & { accounts: FamilyStrengthAccount[]; ratings: Map<string, AccountRating> }> {
   const [wars, signups] = await Promise.all([recentWarCounts(), cwlSignupTags()]);
   // In a family clan now, signed up for a running CWL, or away with AWAY_MIN_WARS+ recent wars (onLeaderboard).
   const awayTags = [...new Set([...[...wars].filter(([, n]) => n >= AWAY_MIN_WARS).map(([tag]) => tag), ...signups])];
@@ -121,6 +128,7 @@ export async function loadFamilyStrength(): Promise<FamilyRanking & { accounts: 
       rating: rating && rating.attacks > 0 ? { mean: rating.mean, attacks: rating.attacks } : null,
       record: records.get(a.playerTag) ?? null,
     })),
+    ratings,
   };
 }
 

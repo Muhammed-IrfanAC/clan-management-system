@@ -288,9 +288,10 @@ async function safeScanViolations() {
  * other post-roster steps. Returns null on any error.
  */
 /**
- * Refresh the in-game war preference of CWL signups (`cwl/warPreferenceSync.ts`) — what the war
- * planner reads to keep an opted-out player out of the next war. Runs after the CWL poll, which
- * stores the signup lists it works from, and stops at the pass's deadline. Fail-safe.
+ * Refresh the in-game war preference of CWL signups, and of every active account while a season is
+ * being drafted (`cwl/warPreferenceSync.ts`) — what the war planner reads to keep an opted-out player
+ * out of the next war, and the roster draft to leave out who does not want to play. Runs after the CWL
+ * poll, which stores the signup lists it works from, and stops at the pass's deadline. Fail-safe.
  */
 async function safeRefreshWarPreferences(syncStartedAt: number) {
   try {

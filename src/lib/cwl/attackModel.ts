@@ -30,44 +30,58 @@ import { LEAGUE_TIER_ID_BASE } from './leagues';
 import { labelAttacks } from '@/lib/warStats/attackClass';
 import { lastEndedWeek, RANKED_WEEK_SECONDS } from '@/lib/warStats/rankedWeek';
 
+/** The highest TH the model knows (its own ClashSpot counts and TH coefficient); higher is read as this. */
+export const MAX_TH = 19;
+
 /** Logit coefficients. Reference case: a same-TH, fresh, first attack by a TH17 in a regular war. */
-// Fitted on 6,458 attacks, 2026-07-15 – 2026-11-04 (prod dump of 2026-11-04).
+// Fitted on 7,548 attacks, 2026-07-15 – 2026-11-27 (prod dump of 2026-11-27), leagues read on ClashSpot's
+// counts of 2026-11-27 (after the TH19 release) and on the kept Ranked weeks (ranked_league_weeks).
 export const COEFFICIENTS = {
-  intercept: 1.2508,
-  upDown: 1.6956,
-  up1: -0.8166,
-  up2: -1.5233,
-  up3: -2.2033,
-  up4Plus: -3.2476,
-  /** TH relative to TH17; TH ≤11 share one group, TH19+ is read as TH18. */
-  th: { 11: 0.5418, 12: 0.226, 13: 0.2294, 14: 0.5774, 15: 0.1798, 16: 0.3175, 17: 0, 18: -0.6385 } as Record<number, number>,
-  /** Extra drop for TH14 and below hitting two or more levels up (mini-clan reaches). */
-  lowThUp2Plus: -1.3113,
-  cwl: -0.3658,
-  cleanup: -0.5859,
-  secondAttack: 0.1195,
-  league: 0.5552,
+  intercept: 1.4813,
+  upDown: 1.7342,
+  up1: -0.8695,
+  up2: -1.7398,
+  up3: -2.3461,
+  up4Plus: -3.4944,
   /**
-   * TH18's own league correction. Its leagues are squeezed between a high floor (defences carry a TH18
-   * up) and the Legend I ceiling, so the spread weight undersells them; fitted, a TH18 league counts
-   * about double (held-out neutral). Without it the best TH18 ranked 12th.
+   * TH relative to TH17; TH ≤11 share one group. TH19 (released 2026-11-16) is fitted as an offset on
+   * top of TH18, so with few TH19 wars it stays near TH18: a fresh TH19 mirror is markedly harder (new
+   * defences, new heroes and troops not yet levelled). Held out on the last week, its own offset cut the
+   * TH19 log loss 0.68 → 0.60; read as a TH18, a TH19 was predicted at 84% against 68% actual.
    */
-  leagueTh18: 0.55,
-  leagueOnHitUp: -0.0627,
-  leagueImputed: -0.172,
-  imputed: 0.1868,
+  th: { 11: 0.3854, 12: 0.1784, 13: 0.2345, 14: 0.6669, 15: 0.2934, 16: 0.4747, 17: 0, 18: -0.5399, 19: -1.5469 } as Record<number, number>,
+  /** Extra drop for TH14 and below hitting two or more levels up (mini-clan reaches). */
+  lowThUp2Plus: -0.9849,
+  cwl: -0.4064,
+  cleanup: -0.5295,
+  secondAttack: 0.1083,
+  league: 0.3554,
+  /**
+   * The league correction of TH18 and up. Their leagues are squeezed between a high floor (defences
+   * carry them up) and the Legend I ceiling, so the spread weight undersells them. Smaller than in the
+   * 2026-11-04 fit (0.55): since TH19 took the top of TH18 away, a high TH18 tier is rarer, which the
+   * percentile now carries itself. TH19 shares it — its own correction was not identifiable on 138 TH19
+   * attacks (it drove TH19's league weight to ≤ 0); re-test with `model.py --th19-league`.
+   */
+  leagueTh18: 0.1343,
+  leagueOnHitUp: 0.0123,
+  leagueImputed: -0.0485,
+  imputed: 0.0293,
 } as const;
 
 /**
- * The account-rating filter. Variances are in logit units². Tuned on a two-week dev period; the
- * regular-war weight was a near tie between 0.5 and 1 there, i.e. the data cannot yet tell them apart.
+ * The account-rating filter. Variances are in logit units². Retuned 2026-11-27 on the app's own 60-day
+ * window: a wider prior (0.2 → 0.4) and regular wars counting in full (0.5 → 1) let a rating move further
+ * from what the TH + league suggest. Regular-war weight 1 won at every prior, prior 0.4 on both held-out
+ * periods (dev 0.4139 → 0.4117, test 0.4363 → 0.4339). Before, a high-league account that keeps missing
+ * mirrors was held near its league's verdict: at 45 attacks the rating closed only about half the gap.
  */
 export const RATING = {
-  priorVariance: 0.2,
+  priorVariance: 0.4,
   driftPer30Days: 0,
   thUpgradeVariance: 0.3,
   /** How much a regular-war attack counts relative to a CWL attack. */
-  regularWarWeight: 0.5,
+  regularWarWeight: 1,
   /**
    * An account new to our wars underperforms its TH + league in its first attacks (77% tripled vs 83%
    * predicted over the first five, z = −2.9), so its logit starts this much lower and the discount
@@ -84,38 +98,40 @@ export const RATING = {
  * The RELIABILITY part: will a planned attack be made at all? An account with few attacks with us
  * misses more — a newcomer's first war misses 22.6% of its attacks against ~11% — and missed attacks
  * also keep an account's count low, so the count is a fair reliability signal. Tuned on war SLOTS
- * (attacks made + attacks missed, a miss scoring no triple): held out, it cut the slot log loss
- * 0.6416 → 0.6050, attack predictions untouched. It enters what a SLOT is expected to yield — the
+ * (attacks made + attacks missed, a miss scoring no triple). Retuned on the 2026-11-27 data: stronger
+ * and a little faster than before (0.4 over 60), better on both held-out periods (slot log loss dev
+ * 0.5089 → 0.4967, test 0.6267 → 0.6080). It enters what a SLOT is expected to yield — the
  * planner and the Strength score — never what the rating learns from, which only ever sees attacks
- * that were made. Combined with the attack part the discount is −1.0 with no record, −0.50 after 6
- * attacks, −0.29 after 20 and −0.15 after 60.
+ * that were made. Combined with the attack part the discount is −1.6 with no record, −1.01 after 6
+ * attacks, −0.65 after 20 and −0.26 after 60.
  */
-export const RELIABILITY = { penalty: 0.4, fadeAttacks: 60 } as const;
+export const RELIABILITY = { penalty: 1.0, fadeAttacks: 45 } as const;
 
 /** Expected stars of a non-triple. */
-export const FAIL_STARS = { upToTwo: 1.75, threeOrMore: 1.324 } as const;
+export const FAIL_STARS = { upToTwo: 1.744, threeOrMore: 1.326 } as const;
 
 /** League strength used when an account's league is not known: a typical family account's. */
-export const UNKNOWN_LEAGUE_STRENGTH = 1.043;
+export const UNKNOWN_LEAGUE_STRENGTH = 1.52;
 
 
 /**
  * Players per Ranked tier at each TH (index 0 = tier 1 Skeleton I … index 35 = tier 36 Legend I),
- * from ClashSpot's population chart, Nov 2026. Only the shape matters: it turns a tier into "top x%".
+ * from ClashSpot's population chart, 2026-11-27 (after the TH19 release). Only the shape matters: it turns a tier into "top x%".
  */
 const PLAYERS_BY_TIER: Record<number, readonly number[]> = {
-  7: [115797, 49718, 7382, 1014, 81, 12, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  8: [27601, 294464, 153859, 48864, 3719, 450, 164, 70, 12, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  9: [2890, 26651, 425267, 289027, 168760, 83139, 22470, 3927, 909, 132, 13, 12, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  10: [183, 436, 17113, 313147, 217590, 211225, 164459, 96027, 32565, 3823, 195, 170, 34, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  11: [58, 71, 928, 15245, 10833, 436318, 272884, 261282, 242823, 115758, 36660, 18086, 3504, 256, 290, 146, 11, 26, 15, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  12: [9, 3, 29, 196, 61, 11809, 9979, 421000, 368401, 273711, 204723, 188944, 106146, 32372, 20521, 6455, 446, 430, 211, 14, 40, 61, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  13: [5, 4, 10, 56, 13, 615, 305, 11111, 10122, 8712, 618957, 433990, 319738, 222750, 214055, 149466, 70198, 60854, 35327, 6459, 5272, 3227, 141, 171, 178, 8, 6, 6, 2, 0, 0, 0, 0, 0, 0, 0],
-  14: [2, 1, 2, 5, 1, 22, 3, 147, 85, 47, 9447, 7983, 6994, 517896, 352132, 242371, 184090, 204382, 158520, 91026, 92334, 77940, 16509, 14389, 10248, 741, 677, 519, 119, 3, 0, 0, 0, 0, 0, 0],
-  15: [5, 0, 3, 4, 1, 22, 0, 57, 25, 17, 928, 421, 222, 10340, 6276, 5224, 527417, 333322, 224002, 156531, 221969, 185807, 115473, 122152, 119337, 49062, 49898, 49183, 30085, 8830, 1920, 216, 7, 0, 0, 0],
-  16: [1, 2, 0, 1, 0, 4, 1, 10, 1, 0, 49, 18, 9, 180, 43, 23, 6942, 4642, 3434, 481162, 311813, 177601, 127892, 151824, 144615, 97479, 117704, 139944, 125631, 68352, 28266, 5466, 531, 7, 0, 0],
-  17: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 3, 1, 1, 23, 19, 12, 4106, 4198, 3265, 422762, 257531, 158265, 132128, 171873, 207500, 218051, 182893, 138606, 66612, 18644, 1624, 6, 0],
-  18: [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 2, 2, 0, 11, 9, 4, 3298, 2588, 1978, 495920, 401030, 395043, 401501, 428252, 501783, 457801, 442062, 356772, 90967, 13253],
+  7: [79024, 43176, 6285, 988, 133, 18, 10, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  8: [10529, 191627, 111833, 29490, 1923, 444, 203, 81, 24, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  9: [743, 8944, 310185, 234242, 120954, 53034, 12197, 2381, 786, 156, 19, 15, 8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  10: [61, 81, 6664, 279461, 204220, 190807, 147316, 83074, 18722, 2140, 193, 150, 40, 1, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  11: [17, 18, 158, 6045, 5316, 406108, 278098, 269140, 209501, 107023, 30737, 11122, 1640, 218, 282, 159, 13, 35, 16, 0, 3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  12: [5, 2, 8, 62, 14, 5106, 5063, 410994, 334531, 261041, 202167, 162065, 76336, 21120, 12398, 3009, 284, 376, 186, 10, 42, 68, 0, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  13: [2, 1, 3, 11, 4, 197, 92, 5021, 4509, 4160, 644734, 420946, 294325, 203265, 183991, 113306, 53022, 45696, 19267, 3845, 3953, 1708, 121, 202, 188, 4, 12, 20, 2, 0, 0, 0, 0, 0, 0, 0],
+  14: [0, 0, 2, 3, 0, 10, 0, 49, 20, 5, 5359, 4268, 3371, 558638, 345332, 227691, 178923, 188735, 135690, 79437, 83070, 49902, 12660, 11712, 5385, 453, 638, 409, 106, 6, 0, 0, 0, 0, 0, 0],
+  15: [4, 1, 3, 1, 0, 3, 1, 30, 8, 2, 367, 140, 66, 6275, 3196, 2428, 603448, 346265, 223464, 171509, 212753, 162478, 119351, 116279, 94249, 41594, 44420, 35480, 17484, 4340, 1092, 201, 17, 0, 0, 0],
+  16: [0, 1, 0, 0, 0, 1, 0, 2, 3, 1, 15, 3, 1, 48, 9, 8, 4066, 2387, 1578, 588651, 313842, 167871, 143033, 155476, 139054, 102614, 124645, 137380, 111140, 52018, 17783, 3256, 387, 9, 0, 0],
+  17: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 5, 1, 2178, 1922, 1235, 479178, 256217, 154154, 139957, 171912, 205265, 217569, 172130, 113551, 48642, 12361, 914, 4, 0],
+  18: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 4, 0, 0, 17, 10, 3, 3876, 2434, 1669, 532657, 345032, 315991, 320803, 323099, 321894, 252469, 190212, 76229, 4894, 101],
+  19: [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 1, 0, 18, 13, 4, 103070, 123828, 127490, 139842, 172301, 242018, 275785, 342116, 356490, 105522, 14772],
 };
 
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
@@ -131,8 +147,8 @@ function tierSpread(counts: readonly number[]): number {
 /**
  * How spread out each TH's leagues are, relative to TH18. At TH9 nearly everyone sits in a few leagues
  * (SD 1.15 tiers) so a few steps up is already the top 1%; at TH15–18 players spread over ~10 leagues
- * and reaching the top takes many hard steps. The percentile is weighted by this (TH9 ×0.43, TH12
- * ×0.69, TH16 ×1.26, TH18 ×1), which on held-out weeks beat the plain percentile, a standard score and
+ * and reaching the top takes many hard steps. The percentile is weighted by this (TH9 ×0.45, TH12
+ * ×0.71, TH16 ×1.35, TH18 ×1, TH19 ×1.06; ClashSpot 2026-11-27), which on held-out weeks beat the plain percentile, a standard score and
  * "steps above the median".
  */
 export const LEAGUE_SPREAD: Readonly<Record<number, number>> = (() => {
@@ -143,7 +159,7 @@ export const LEAGUE_SPREAD: Readonly<Record<number, number>> = (() => {
 /** Share of players at this TH sitting in this tier or above (0–1), or null when unknown/unranked. */
 export function leagueTopShare(th: number, tier: number | null | undefined): number | null {
   if (tier == null || tier < 1) return null;
-  const counts = PLAYERS_BY_TIER[clamp(Math.round(th), 7, 18)];
+  const counts = PLAYERS_BY_TIER[clamp(Math.round(th), 7, MAX_TH)];
   const from = clamp(Math.round(tier), 1, 36) - 1;
   let above = 0;
   let total = 0;
@@ -161,7 +177,7 @@ export function leagueTopShare(th: number, tier: number | null | undefined): num
 export function leagueStrength(th: number, tier: number | null | undefined): number {
   const share = leagueTopShare(th, tier);
   if (share == null) return UNKNOWN_LEAGUE_STRENGTH;
-  return Math.min(3.5, -Math.log10(Math.max(share, 1e-6))) * LEAGUE_SPREAD[clamp(Math.round(th), 7, 18)];
+  return Math.min(3.5, -Math.log10(Math.max(share, 1e-6))) * LEAGUE_SPREAD[clamp(Math.round(th), 7, MAX_TH)];
 }
 
 export interface AttackContext {
@@ -197,12 +213,12 @@ export function baseLogit(ctx: AttackContext): number {
   else if (up === 2) z += c.up2;
   else if (up === 3) z += c.up3;
   else if (up >= 4) z += c.up4Plus;
-  z += c.th[clamp(ctx.attackerTh, 11, 18)] ?? 0;
+  z += c.th[clamp(ctx.attackerTh, 11, MAX_TH)] ?? 0;
   if (ctx.attackerTh <= 14 && up >= 2) z += c.lowThUp2Plus;
   if (ctx.cwl) z += c.cwl;
   if (ctx.cleanup) z += c.cleanup;
   if (ctx.secondAttack) z += c.secondAttack;
-  const th18 = clamp(ctx.leagueTh ?? ctx.attackerTh, 7, 18) === 18 ? 1 : 0;
+  const th18 = (ctx.leagueTh ?? ctx.attackerTh) >= 18 ? 1 : 0;
   z += c.league * lp + c.leagueTh18 * lp * th18 + c.leagueOnHitUp * lp * (up > 0 ? 1 : 0) + c.leagueImputed * lp * imputed + c.imputed * imputed;
   return z;
 }
@@ -306,9 +322,9 @@ export function carriedStanding(
   return { strength: from ? best / leagueWeight(readTh) : own, from };
 }
 
-/** What one unit of league strength is worth on a mirror at this TH (TH18 carries its own correction). */
+/** What one unit of league strength is worth on a mirror at this TH (TH18 and up carry their own correction). */
 export function leagueWeight(thLevel: number): number {
-  return COEFFICIENTS.league + (clamp(thLevel, 7, 18) === 18 ? COEFFICIENTS.leagueTh18 : 0);
+  return COEFFICIENTS.league + (thLevel >= 18 ? COEFFICIENTS.leagueTh18 : 0);
 }
 
 /** Display label for an attacker, cut on the live family ranking (familyStrength.ts). */

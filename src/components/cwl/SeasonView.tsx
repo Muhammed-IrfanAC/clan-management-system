@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Trash2, Activity, Megaphone, CalendarRange } from 'lucide-react';
+import { Trash2, Activity, Megaphone, CalendarRange, ListOrdered } from 'lucide-react';
 import type { CWLSeason, CWLSeasonStatus } from '@/types/database';
 import ConfirmationModal from '@/components/ui/ConfirmationModal';
 import { useCWLStore } from '@/lib/stores/cwlStore';
@@ -146,6 +146,10 @@ export default function SeasonView({ season }: { season: CWLSeason }) {
               <CalendarRange size={15} /> {scope.isFamily ? `Plan ${clanName(sc.clanId)}` : 'War Planner'}
             </Link>
           ))}
+          {/* The draft forms the initial rosters family-wide: each clan in priority order, strongest first. */}
+          <Link href={`/dashboard/cwl/draft?season=${season.id}`} className="btn btn-outline" style={{ textDecoration: 'none' }}>
+            <ListOrdered size={15} /> Draft rosters
+          </Link>
           {/* Advancing the status to Transfers Pending / Signed Up posts to Discord on its own; this
               button is the manual path — preview it first, or refresh it after a late roster change. */}
           <button className="btn btn-outline" onClick={() => setPosting(true)}>
