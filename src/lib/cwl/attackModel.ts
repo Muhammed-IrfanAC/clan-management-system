@@ -11,14 +11,17 @@
  *           attack, and the Ranked league as a TH-RELATIVE percentile ("top 4% of TH17s") weighted
  *           by how spread out that TH's leagues are (LEAGUE_SPREAD) — the same tier means something
  *           very different at TH15 and at TH18, and "top 1%" is cheap where everyone sits in a few
- *           leagues.
+ *           leagues. And the BASE's strength: a TH's bases are not alike (the map is ordered by war
+ *           weight), so where the base sits among the bases of its TH (`baseRank`) and how far above
+ *           the attacker's own map position it is (`mapGap`) both count — `warPositions`.
  *   rating  a per-account offset learned from that account's own war results (`rateAccounts`):
  *           an online Bayesian filter, so a new account starts at 0 with wide uncertainty and moves
  *           quickly, an established one moves slowly, and a TH upgrade re-opens the uncertainty.
  *
  * A non-triple scores 2★ or 1★ (0★ is rare) — FAIL_STARS gives its expected value, which only drops
- * for big hit-ups. A PLANNED slot also carries the risk that the attack is never made (RELIABILITY):
- * `slotTripleChance` / `slotExpectedStars` are what the planner and the Strength page use.
+ * for big hit-ups. Whether a planned attack is made at all is NOT modelled: real misses are about 2% of
+ * CWL slots and too few to learn from (the discount that once stood here was tuned on unused attacks in
+ * wars already won 100%, and scored worse than nothing on real misses — model.py's reliability check).
  *
  * Why this shape: on held-out weeks (fit on earlier weeks, scored on later ones the fit never saw)
  * the old strength × hit-up table scored a log loss of 0.594, the same table re-fitted 0.436, the
@@ -33,29 +36,30 @@ import { lastEndedWeek, RANKED_WEEK_SECONDS } from '@/lib/warStats/rankedWeek';
 /** The highest TH the model knows (its own ClashSpot counts and TH coefficient); higher is read as this. */
 export const MAX_TH = 19;
 
-/** Logit coefficients. Reference case: a same-TH, fresh, first attack by a TH17 in a regular war. */
+/** Logit coefficients. Reference case: a same-TH, fresh, first attack by a TH17 in a regular war, on a mid base of its TH. */
 // Fitted on 7,548 attacks, 2026-07-15 – 2026-11-27 (prod dump of 2026-11-27), leagues read on ClashSpot's
-// counts of 2026-11-27 (after the TH19 release) and on the kept Ranked weeks (ranked_league_weeks).
+// counts of 2026-12-03 and on the kept Ranked weeks (ranked_league_weeks).
 export const COEFFICIENTS = {
-  intercept: 1.4813,
-  upDown: 1.7342,
-  up1: -0.8695,
-  up2: -1.7398,
-  up3: -2.3461,
-  up4Plus: -3.4944,
+  intercept: 1.5049,
+  upDown: 1.5952,
+  up1: -1.0869,
+  up2: -1.8953,
+  up3: -2.5102,
+  up4Plus: -3.6317,
   /**
    * TH relative to TH17; TH ≤11 share one group. TH19 (released 2026-11-16) is fitted as an offset on
    * top of TH18, so with few TH19 wars it stays near TH18: a fresh TH19 mirror is markedly harder (new
    * defences, new heroes and troops not yet levelled). Held out on the last week, its own offset cut the
-   * TH19 log loss 0.68 → 0.60; read as a TH18, a TH19 was predicted at 84% against 68% actual.
+   * TH19 log loss 0.68 → 0.60; read as a TH18, a TH19 was predicted at 84% against 68% actual. Still
+   * fitted on 138 TH19 attacks from the release's first 11 days: refit once a CWL has been played on it.
    */
-  th: { 11: 0.3854, 12: 0.1784, 13: 0.2345, 14: 0.6669, 15: 0.2934, 16: 0.4747, 17: 0, 18: -0.5399, 19: -1.5469 } as Record<number, number>,
+  th: { 11: 0.4533, 12: 0.1868, 13: 0.2483, 14: 0.7139, 15: 0.3397, 16: 0.4836, 17: 0, 18: -0.5983, 19: -1.6286 } as Record<number, number>,
   /** Extra drop for TH14 and below hitting two or more levels up (mini-clan reaches). */
-  lowThUp2Plus: -0.9849,
-  cwl: -0.4064,
-  cleanup: -0.5295,
-  secondAttack: 0.1083,
-  league: 0.3554,
+  lowThUp2Plus: -1.0611,
+  cwl: -0.4032,
+  cleanup: -0.524,
+  secondAttack: 0.0572,
+  league: 0.4003,
   /**
    * The league correction of TH18 and up. Their leagues are squeezed between a high floor (defences
    * carry them up) and the Legend I ceiling, so the spread weight undersells them. Smaller than in the
@@ -63,10 +67,20 @@ export const COEFFICIENTS = {
    * percentile now carries itself. TH19 shares it — its own correction was not identifiable on 138 TH19
    * attacks (it drove TH19's league weight to ≤ 0); re-test with `model.py --th19-league`.
    */
-  leagueTh18: 0.1343,
-  leagueOnHitUp: 0.0123,
-  leagueImputed: -0.0485,
-  imputed: 0.0293,
+  leagueTh18: 0.1306,
+  leagueOnHitUp: 0.0148,
+  leagueImputed: -0.0419,
+  imputed: 0.0279,
+  /**
+   * Base strength. `baseRank`: per unit of the base's place among the opponent's bases of its TH (+0.5 the
+   * strongest, −0.5 the weakest), so the top base of a TH block is about 1.2 logits harder than its
+   * bottom one — more than one TH level of hit-up. Fresh same-TH hits tripled 91% on the weakest quarter
+   * of a block and 82% on the strongest. `mapGap`: per unit of map the base sits ABOVE the attacker's own
+   * place (0 in a mirror hit). Without them, whoever takes the enemy's best bases is rated as if they had
+   * hit average ones. Held out over five two-week periods: log loss 0.3941 → 0.3882, better in 4 of 5.
+   */
+  baseRank: -1.1592,
+  mapGap: -0.6324,
 } as const;
 
 /**
@@ -83,55 +97,44 @@ export const RATING = {
   /** How much a regular-war attack counts relative to a CWL attack. */
   regularWarWeight: 1,
   /**
-   * An account new to our wars underperforms its TH + league in its first attacks (77% tripled vs 83%
-   * predicted over the first five, z = −2.9), so its logit starts this much lower and the discount
+   * A player new to our wars underperforms their TH + league in their first attacks (77% tripled vs
+   * 83% predicted over the first five, z = −2.9), so the logit starts this much lower and the discount
    * fades with every attack: −newcomerPenalty · e^(−attacks / newcomerFadeAttacks). Counted inside the
-   * rating window, so an account with only a few wars in it is discounted too. Held out, it improved
-   * the whole test period (log loss 0.4151 → 0.4108) without touching established accounts. This is
-   * the ATTACK part — how an attack that is made goes — and the only part the rating learns against.
+   * rating window, on the PLAYER's attacks across all linked accounts (`AccountRating.playerAttacks`):
+   * a known player's new or seldom-used alt is not a newcomer. Counted per account, such alts (under 8
+   * attacks, 15+ on the player's other accounts) tripled 83% against 73% predicted (n 65, 2026-11-27
+   * data). Held out over five two-week periods: no discount 0.3895, per account 0.3883, per player 0.3880.
    */
   newcomerPenalty: 0.6,
   newcomerFadeAttacks: 4,
 } as const;
 
-/**
- * The RELIABILITY part: will a planned attack be made at all? An account with few attacks with us
- * misses more — a newcomer's first war misses 22.6% of its attacks against ~11% — and missed attacks
- * also keep an account's count low, so the count is a fair reliability signal. Tuned on war SLOTS
- * (attacks made + attacks missed, a miss scoring no triple). Retuned on the 2026-11-27 data: stronger
- * and a little faster than before (0.4 over 60), better on both held-out periods (slot log loss dev
- * 0.5089 → 0.4967, test 0.6267 → 0.6080). It enters what a SLOT is expected to yield — the
- * planner and the Strength score — never what the rating learns from, which only ever sees attacks
- * that were made. Combined with the attack part the discount is −1.6 with no record, −1.01 after 6
- * attacks, −0.65 after 20 and −0.26 after 60.
- */
-export const RELIABILITY = { penalty: 1.0, fadeAttacks: 45 } as const;
-
 /** Expected stars of a non-triple. */
 export const FAIL_STARS = { upToTwo: 1.744, threeOrMore: 1.326 } as const;
 
 /** League strength used when an account's league is not known: a typical family account's. */
-export const UNKNOWN_LEAGUE_STRENGTH = 1.52;
+export const UNKNOWN_LEAGUE_STRENGTH = 1.643;
 
 
 /**
  * Players per Ranked tier at each TH (index 0 = tier 1 Skeleton I … index 35 = tier 36 Legend I),
- * from ClashSpot's population chart, 2026-11-27 (after the TH19 release). Only the shape matters: it turns a tier into "top x%".
+ * from ClashSpot's population chart, 2026-12-03 (after the TH19 release; TH19 was still growing about 20%
+ * a week, so refresh it with each refit). Only the shape matters: it turns a tier into "top x%".
  */
 const PLAYERS_BY_TIER: Record<number, readonly number[]> = {
-  7: [79024, 43176, 6285, 988, 133, 18, 10, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  8: [10529, 191627, 111833, 29490, 1923, 444, 203, 81, 24, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  9: [743, 8944, 310185, 234242, 120954, 53034, 12197, 2381, 786, 156, 19, 15, 8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  10: [61, 81, 6664, 279461, 204220, 190807, 147316, 83074, 18722, 2140, 193, 150, 40, 1, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  11: [17, 18, 158, 6045, 5316, 406108, 278098, 269140, 209501, 107023, 30737, 11122, 1640, 218, 282, 159, 13, 35, 16, 0, 3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  12: [5, 2, 8, 62, 14, 5106, 5063, 410994, 334531, 261041, 202167, 162065, 76336, 21120, 12398, 3009, 284, 376, 186, 10, 42, 68, 0, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  13: [2, 1, 3, 11, 4, 197, 92, 5021, 4509, 4160, 644734, 420946, 294325, 203265, 183991, 113306, 53022, 45696, 19267, 3845, 3953, 1708, 121, 202, 188, 4, 12, 20, 2, 0, 0, 0, 0, 0, 0, 0],
-  14: [0, 0, 2, 3, 0, 10, 0, 49, 20, 5, 5359, 4268, 3371, 558638, 345332, 227691, 178923, 188735, 135690, 79437, 83070, 49902, 12660, 11712, 5385, 453, 638, 409, 106, 6, 0, 0, 0, 0, 0, 0],
-  15: [4, 1, 3, 1, 0, 3, 1, 30, 8, 2, 367, 140, 66, 6275, 3196, 2428, 603448, 346265, 223464, 171509, 212753, 162478, 119351, 116279, 94249, 41594, 44420, 35480, 17484, 4340, 1092, 201, 17, 0, 0, 0],
-  16: [0, 1, 0, 0, 0, 1, 0, 2, 3, 1, 15, 3, 1, 48, 9, 8, 4066, 2387, 1578, 588651, 313842, 167871, 143033, 155476, 139054, 102614, 124645, 137380, 111140, 52018, 17783, 3256, 387, 9, 0, 0],
-  17: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 5, 1, 2178, 1922, 1235, 479178, 256217, 154154, 139957, 171912, 205265, 217569, 172130, 113551, 48642, 12361, 914, 4, 0],
-  18: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 4, 0, 0, 17, 10, 3, 3876, 2434, 1669, 532657, 345032, 315991, 320803, 323099, 321894, 252469, 190212, 76229, 4894, 101],
-  19: [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 1, 0, 18, 13, 4, 103070, 123828, 127490, 139842, 172301, 242018, 275785, 342116, 356490, 105522, 14772],
+  7: [81542, 46410, 8219, 1091, 134, 17, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  8: [10380, 187324, 119466, 39363, 2236, 435, 221, 81, 19, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  9: [498, 6062, 290164, 226577, 138154, 58207, 13990, 2423, 683, 162, 20, 14, 7, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  10: [40, 38, 3968, 256603, 197499, 194197, 160147, 88658, 19619, 1994, 192, 148, 36, 1, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  11: [12, 8, 93, 3867, 3153, 391216, 273590, 285778, 214518, 109217, 34687, 12699, 1510, 222, 263, 153, 17, 32, 16, 1, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  12: [2, 1, 3, 19, 5, 2903, 3084, 403805, 322960, 264356, 212600, 174263, 75462, 19726, 12844, 2653, 275, 358, 174, 9, 45, 64, 0, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  13: [0, 0, 0, 4, 4, 83, 37, 3255, 3042, 3215, 636981, 411972, 298663, 208038, 191874, 113154, 51833, 47569, 18774, 3570, 3930, 1369, 119, 206, 176, 4, 12, 20, 2, 0, 0, 0, 0, 0, 0, 0],
+  14: [1, 0, 0, 0, 0, 8, 0, 31, 16, 9, 3468, 3187, 3100, 549694, 339843, 228482, 184772, 197110, 134624, 81267, 84095, 45214, 12677, 11917, 4672, 420, 629, 349, 95, 6, 0, 0, 0, 0, 0, 0],
+  15: [1, 0, 0, 1, 0, 3, 0, 11, 4, 1, 195, 68, 59, 4123, 2493, 2299, 600223, 338254, 226989, 183574, 219723, 154270, 119067, 125178, 92140, 40178, 47787, 34290, 16921, 3923, 983, 187, 15, 0, 0, 0],
+  16: [0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 6, 3, 1, 31, 6, 4, 2795, 1935, 1570, 601063, 302300, 163567, 149305, 163567, 134713, 103124, 132842, 133886, 107924, 49363, 16380, 3110, 382, 7, 0, 0],
+  17: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 10, 2, 2, 1899, 1686, 1314, 480579, 242328, 149742, 143637, 180740, 202780, 213515, 166257, 106012, 47320, 12170, 796, 4, 0],
+  18: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 6, 4, 2830, 1885, 1475, 521859, 310236, 280368, 281265, 272080, 253684, 197779, 149002, 50603, 2258, 47],
+  19: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 1, 0, 5, 4, 4, 147720, 158956, 174199, 191231, 232960, 301220, 320604, 390499, 392615, 111499, 14795],
 };
 
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
@@ -147,8 +150,8 @@ function tierSpread(counts: readonly number[]): number {
 /**
  * How spread out each TH's leagues are, relative to TH18. At TH9 nearly everyone sits in a few leagues
  * (SD 1.15 tiers) so a few steps up is already the top 1%; at TH15–18 players spread over ~10 leagues
- * and reaching the top takes many hard steps. The percentile is weighted by this (TH9 ×0.45, TH12
- * ×0.71, TH16 ×1.35, TH18 ×1, TH19 ×1.06; ClashSpot 2026-11-27), which on held-out weeks beat the plain percentile, a standard score and
+ * and reaching the top takes many hard steps. The percentile is weighted by this (TH9 ×0.46, TH12
+ * ×0.72, TH16 ×1.36, TH18 ×1, TH19 ×1.09; ClashSpot 2026-12-03), which on held-out weeks beat the plain percentile, a standard score and
  * "steps above the median".
  */
 export const LEAGUE_SPREAD: Readonly<Record<number, number>> = (() => {
@@ -199,6 +202,16 @@ export interface AttackContext {
   leagueTh?: number;
   /** A precomputed league feature (a carried standing, `carriedStanding`) in place of the tier's own. */
   leagueStrength?: number;
+  /**
+   * Where the base sits among the opponent's bases of its own TH: +0.5 the strongest, −0.5 the weakest
+   * (`baseRanks` / `warPositions`). Absent = a mid base.
+   */
+  baseRank?: number;
+  /**
+   * How far above the attacker's own map position the base sits, as a share of the map: the attacker's
+   * place (slot / lineup size) minus the base's. 0 in a mirror hit, which is also what absent means.
+   */
+  mapGap?: number;
 }
 
 /** The matchup + attacker part of the logit, before the account's own rating. */
@@ -220,6 +233,7 @@ export function baseLogit(ctx: AttackContext): number {
   if (ctx.secondAttack) z += c.secondAttack;
   const th18 = (ctx.leagueTh ?? ctx.attackerTh) >= 18 ? 1 : 0;
   z += c.league * lp + c.leagueTh18 * lp * th18 + c.leagueOnHitUp * lp * (up > 0 ? 1 : 0) + c.leagueImputed * lp * imputed + c.imputed * imputed;
+  z += c.baseRank * (ctx.baseRank ?? 0) + c.mapGap * (ctx.mapGap ?? 0);
   return z;
 }
 
@@ -229,6 +243,12 @@ export interface AccountRating {
   variance: number;
   /** Attacks the rating has seen. */
   attacks: number;
+  /**
+   * Attacks by the PLAYER behind the account, on all their linked accounts together (`rateAccounts`
+   * with `personOf`), which is what the newcomer discount counts: a known player's new alt is not a
+   * newcomer. Absent = the account's own `attacks`.
+   */
+  playerAttacks?: number;
   lastAt: number | null;
   lastTh: number | null;
 }
@@ -236,14 +256,19 @@ export interface AccountRating {
 /** A rating that has seen nothing: the population average, at full prior uncertainty. */
 export const UNRATED: AccountRating = Object.freeze({ mean: 0, variance: RATING.priorVariance, attacks: 0, lastAt: null, lastTh: null });
 
-/** The newcomer discount on the logit after this many attacks (see RATING.newcomerPenalty). */
+/** The newcomer discount on the logit after this many attacks by the player (see RATING.newcomerPenalty). */
 export function newcomerOffset(attacks: number): number {
   return -RATING.newcomerPenalty * Math.exp(-attacks / RATING.newcomerFadeAttacks);
 }
 
+/** The discount for the player behind this rating: counted on all their accounts when known. */
+function newcomerDiscount(rating: AccountRating): number {
+  return newcomerOffset(rating.playerAttacks ?? rating.attacks);
+}
+
 /** Chance of a triple, integrating over the rating's uncertainty (probit approximation). */
 export function tripleChanceFromLogit(base: number, rating: AccountRating = UNRATED): number {
-  return sigmoid((base + rating.mean + newcomerOffset(rating.attacks)) / Math.sqrt(1 + (Math.PI * rating.variance) / 8));
+  return sigmoid((base + rating.mean + newcomerDiscount(rating)) / Math.sqrt(1 + (Math.PI * rating.variance) / 8));
 }
 
 export function tripleChance(ctx: AttackContext, rating: AccountRating = UNRATED): number {
@@ -257,28 +282,51 @@ export function expectedStars(ctx: AttackContext, rating: AccountRating = UNRATE
 const starsFromTriple = (p: number, ctx: AttackContext) =>
   3 * p + (1 - p) * (ctx.defenderTh - ctx.attackerTh >= 3 ? FAIL_STARS.threeOrMore : FAIL_STARS.upToTwo);
 
-/** The reliability discount on the logit after this many attacks (see RELIABILITY). */
-export function reliabilityOffset(attacks: number): number {
-  return -RELIABILITY.penalty * Math.exp(-attacks / RELIABILITY.fadeAttacks);
+/** The chance of tripling a mid same-TH base in CWL — the headline number for an attacker. */
+export function mirrorChance(thLevel: number, leagueTier: number | null, rating: AccountRating = UNRATED, league?: number): number {
+  return tripleChance({ attackerTh: thLevel, defenderTh: thLevel, leagueTier, cwl: true, leagueStrength: league }, rating);
 }
 
 /**
- * The chance a PLANNED slot yields a triple: the attack's chance, and the chance it is made at all.
- * What the planner fields accounts on and the Strength page shows. (`tripleChance` is the attack
- * alone, which is what the rating learns against.)
+ * `baseRank` of every base of a lineup, given its THs in map order (index 0 = #1): the base's place
+ * among the lineup's bases of the same TH, +0.5 for the top one down to −0.5 for the bottom one (a TH's
+ * only base reads 0). The game orders the map by war weight, so this is how developed a base is FOR
+ * ITS TOWN HALL.
  */
-export function slotTripleChance(ctx: AttackContext, rating: AccountRating = UNRATED): number {
-  return tripleChanceFromLogit(baseLogit(ctx) + reliabilityOffset(rating.attacks), rating);
+export function baseRanks(ths: readonly number[]): number[] {
+  const total = new Map<number, number>();
+  for (const th of ths) total.set(th, (total.get(th) ?? 0) + 1);
+  const seen = new Map<number, number>();
+  return ths.map((th) => {
+    const i = seen.get(th) ?? 0;
+    seen.set(th, i + 1);
+    return 0.5 - (i + 0.5) / total.get(th)!;
+  });
 }
 
-/** Expected stars of a planned slot (a miss is folded into the non-triple share). */
-export function slotExpectedStars(ctx: AttackContext, rating: AccountRating = UNRATED): number {
-  return starsFromTriple(slotTripleChance(ctx, rating), ctx);
+/** Where the bases and the attackers of one war sat on the map (`warPositions`). */
+export interface WarPositions {
+  /** Per opponent base: its `baseRank`, and its place on the map as a share (slot / lineup size). */
+  defenders: ReadonlyMap<string, { baseRank: number; share: number }>;
+  /** Per account of ours: its place on the map as a share. */
+  attackers: ReadonlyMap<string, number>;
 }
 
-/** The chance a same-TH CWL slot yields a triple — the headline number for an attacker. */
-export function mirrorChance(thLevel: number, leagueTier: number | null, rating: AccountRating = UNRATED, league?: number): number {
-  return slotTripleChance({ attackerTh: thLevel, defenderTh: thLevel, leagueTier, cwl: true, leagueStrength: league }, rating);
+/**
+ * One war's map as the model reads it: the opponent lineup (`opponent_lineup`: tag, TH, map position)
+ * and our members' map positions. Slots are RANKS of the stored positions, which have gaps in CWL.
+ */
+export function warPositions(
+  opponents: readonly { tag: string; th: number; pos: number }[],
+  members: readonly { tag: string; pos: number | null }[],
+): WarPositions {
+  const bases = [...opponents].sort((a, b) => a.pos - b.pos);
+  const ranks = baseRanks(bases.map((b) => b.th));
+  const ours = members.filter((m): m is { tag: string; pos: number } => m.pos != null).sort((a, b) => a.pos - b.pos);
+  return {
+    defenders: new Map(bases.map((b, i) => [b.tag, { baseRank: ranks[i], share: (i + 1) / bases.length }] as const)),
+    attackers: new Map(ours.map((m, i) => [m.tag, (i + 1) / ours.length] as const)),
+  };
 }
 
 /** One finished Ranked week of an account: its tier, and the TH it held that week. */
@@ -332,11 +380,11 @@ export type SkillTier = 'goat' | 'strong' | 'medium' | 'weak';
 
 /**
  * How good an attacker is FOR THEIR TOWN HALL: the league's share of the logit plus the account's
- * rating and both discounts for few wars with us — everything in the model except the TH and the matchup. Comparable across THs, which the
- * mirror chance is not (a TH18 mirror is harder than a TH16 one for everybody).
+ * rating and the newcomer discount — everything in the model except the TH and the matchup. Comparable
+ * across THs, which the mirror chance is not (a TH18 mirror is harder than a TH16 one for everybody).
  */
 export function attackerSkill(thLevel: number, leagueTier: number | null, rating: AccountRating = UNRATED, league?: number): number {
-  return leagueWeight(thLevel) * (league ?? leagueStrength(thLevel, leagueTier)) + rating.mean + newcomerOffset(rating.attacks) + reliabilityOffset(rating.attacks);
+  return leagueWeight(thLevel) * (league ?? leagueStrength(thLevel, leagueTier)) + rating.mean + newcomerDiscount(rating);
 }
 
 
@@ -356,7 +404,7 @@ export function stepRating(
     if (rating.lastTh != null && attack.attackerTh !== rating.lastTh) v = Math.min(RATING.priorVariance, v + RATING.thUpgradeVariance);
   }
   const predicted = tripleChanceFromLogit(base, { ...rating, variance: v });
-  const p0 = sigmoid(base + rating.mean + newcomerOffset(rating.attacks));
+  const p0 = sigmoid(base + rating.mean + newcomerDiscount(rating));
   const w = attack.cwl ? 1 : RATING.regularWarWeight;
   const vNew = 1 / (1 / v + w * p0 * (1 - p0));
   return {
@@ -365,6 +413,7 @@ export function stepRating(
       mean: rating.mean + vNew * w * ((attack.tripled ? 1 : 0) - p0),
       variance: vNew,
       attacks: rating.attacks + 1,
+      ...(rating.playerAttacks != null ? { playerAttacks: rating.playerAttacks + 1 } : {}),
       lastAt: attack.at,
       lastTh: attack.attackerTh,
     },
@@ -378,13 +427,32 @@ export interface RatedAttack extends AttackContext {
   tripled: boolean;
 }
 
-/** Rate every account from its war history (any order — processed oldest first). */
-export function rateAccounts(attacks: readonly RatedAttack[]): Map<string, AccountRating> {
+/**
+ * Rate every account from its war history (any order — processed oldest first).
+ *
+ * `personOf` (account tag → person id) links a player's accounts. Each account keeps its OWN rating:
+ * a shared one predicted no better on held-out wars, and the same player's accounts do differ. Only
+ * the newcomer discount is shared — it counts the player's attacks on every linked account, at the
+ * time of each attack and in the rating returned (`playerAttacks`). An account in `personOf` with no
+ * attacks of its own, whose player has some, comes back unrated but known.
+ */
+export function rateAccounts(attacks: readonly RatedAttack[], personOf?: ReadonlyMap<string, string>): Map<string, AccountRating> {
   const ratings = new Map<string, AccountRating>();
+  const byPlayer = new Map<string, number>();
+  const player = (tag: string) => personOf?.get(tag) ?? tag;
   const ordered = attacks.map((a, i) => ({ a, i })).sort((x, y) => x.a.at - y.a.at || x.i - y.i);
   for (const { a } of ordered) {
-    const step = stepRating(ratings.get(a.attackerTag) ?? UNRATED, baseLogit(a), a);
+    const seen = byPlayer.get(player(a.attackerTag)) ?? 0;
+    const step = stepRating({ ...(ratings.get(a.attackerTag) ?? UNRATED), playerAttacks: seen }, baseLogit(a), a);
     ratings.set(a.attackerTag, step.rating);
+    byPlayer.set(player(a.attackerTag), seen + 1);
+  }
+  if (!personOf) return ratings;
+  // A rating ends on everything its player has shown by now, later attacks on other accounts included.
+  for (const [tag, r] of ratings) ratings.set(tag, { ...r, playerAttacks: byPlayer.get(player(tag)) ?? r.attacks });
+  for (const [tag, person] of personOf) {
+    const known = byPlayer.get(person);
+    if (known && !ratings.has(tag)) ratings.set(tag, { ...UNRATED, playerAttacks: known });
   }
   return ratings;
 }
@@ -408,7 +476,8 @@ export interface StoredAttack {
  * under: hits on an already-tripled base are dropped (nothing was left to win — they are loot hits),
  * a base that had been hit before is a cleanup, an account's later attacks in the same war are
  * marked, wars in `excludedWars` (battle modifiers such as hard mode) are skipped, and so are
- * unranked attackers.
+ * unranked attackers. Each attack carries the strength of the base it hit (`positions`, per war): a war
+ * without a stored map, or a tag missing from it, reads as a mid base in a mirror hit.
  *
  * An attack with no stored league (older than migration 048) takes its week's tier from `weeks`
  * (ranked_league_weeks, migration 050) when that week is kept; otherwise the account's tier today,
@@ -426,6 +495,8 @@ export function ratedHistory(params: {
   /** Each account's finished Ranked weeks (ranked_league_weeks). */
   weeks?: ReadonlyMap<string, readonly WeekStanding[]>;
   excludedWars?: ReadonlySet<string>;
+  /** Each war's map (`warPositions`), keyed by round id. */
+  positions?: ReadonlyMap<string, WarPositions>;
 }): RatedAttack[] {
   const out: RatedAttack[] = [];
   const ordinal = (id: number | null | undefined) => (id ? id - LEAGUE_TIER_ID_BASE : null);
@@ -453,6 +524,9 @@ export function ratedHistory(params: {
         if (tier != null && tier <= 0) continue; // unranked
         const imputed = stored == null && !ofWeek;
         const leagueTh = imputed && now?.th ? now.th : a.attacker_th;
+        const map = params.positions?.get(a.round_id);
+        const base = map?.defenders.get(a.defender_tag);
+        const own = map?.attackers.get(a.attacker_tag);
         out.push({
           attackerTag: a.attacker_tag,
           at,
@@ -466,6 +540,8 @@ export function ratedHistory(params: {
           cwl,
           cleanup: a.kind === 'cleanup',
           secondAttack: nth >= 1,
+          ...(base ? { baseRank: base.baseRank } : {}),
+          ...(base && own != null ? { mapGap: own - base.share } : {}),
         });
       }
     }

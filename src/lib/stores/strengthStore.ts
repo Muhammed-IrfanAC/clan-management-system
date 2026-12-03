@@ -11,6 +11,8 @@ export type StrengthSortKey = 'rank' | 'name' | 'clan' | 'th' | 'mirror' | 'trip
 type StrengthState = {
   accounts: FamilyStrengthAccount[];
   cuts: SkillCuts | null;
+  /** The 06:00 UTC (ISO) the ratings describe; they are taken once a day (ratingSnapshot.ts). */
+  ratingsAsOf: string | null;
   loading: boolean;
   error: string | null;
   search: string;
@@ -30,6 +32,7 @@ const DESC_FIRST: Record<StrengthSortKey, boolean> = {
 export const useStrengthStore = create<StrengthState>((set, get) => ({
   accounts: [],
   cuts: null,
+  ratingsAsOf: null,
   loading: true,
   error: null,
   search: '',
@@ -41,7 +44,7 @@ export const useStrengthStore = create<StrengthState>((set, get) => ({
       const res = await fetch('/api/views/strength');
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body?.error || 'Failed to load strength');
-      set({ accounts: body.accounts ?? [], cuts: body.cuts ?? null, loading: false });
+      set({ accounts: body.accounts ?? [], cuts: body.cuts ?? null, ratingsAsOf: body.ratingsAsOf ?? null, loading: false });
     } catch (err) {
       set({ loading: false, error: err instanceof Error ? err.message : 'Failed to load strength' });
     }

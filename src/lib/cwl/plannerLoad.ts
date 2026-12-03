@@ -16,7 +16,7 @@ import {
   type SourceRound,
 } from './plannerInput';
 import type { ObservedLineup } from './warOrder';
-import { loadAccountHistory } from './ratingLoad';
+import { loadDailyHistory } from './ratingSnapshot';
 import { loadFamilyRanking } from './familyStrengthLoad';
 
 export interface PlannerRound extends SourceRound {
@@ -43,6 +43,8 @@ export interface PlannerData extends PlannerSource {
   flags: FlagRow[];
   optedOut: Set<string>;
   groupClans: SourceGroupClan[];
+  /** The 06:00 UTC (ISO) the roster's ratings describe (ratingSnapshot.ts). */
+  ratingsAsOf: string;
 }
 
 type AccountEmbed = {
@@ -204,7 +206,7 @@ export async function loadPlannerData(seasonId: string, clanId: string): Promise
   const unrated = plannerRoster({ signup: ownSignup, accounts, planned, excluded });
 
   const rounds = (roundsRes.data as PlannerRound[]) || [];
-  const [membersRes, lineupHistory, { ratings, carries }, ranking] = await Promise.all([
+  const [membersRes, lineupHistory, { ratings, carries, asOf }, ranking] = await Promise.all([
     rounds.length
       ? supabase
           .from('cwl_war_members')
@@ -212,7 +214,8 @@ export async function loadPlannerData(seasonId: string, clanId: string): Promise
           .in('round_id', rounds.map((r) => r.id))
       : Promise.resolve({ data: [], error: null }),
     loadLineupHistory(unrated.map((a) => a.playerTag)),
-    loadAccountHistory(unrated),
+    // The day's ratings (as of 06:00 UTC), so the plan does not move while a war is being fought.
+    loadDailyHistory(unrated),
     // Labels are read against the whole family's ranking, so "goat" means the same here as on the
     // Strength page: one of its top five.
     loadFamilyRanking(),
@@ -240,5 +243,6 @@ export async function loadPlannerData(seasonId: string, clanId: string): Promise
     groupClans: groupRows.filter((g) => !g.is_own),
     lineupHistory,
     ranking,
+    ratingsAsOf: new Date(asOf).toISOString(),
   };
 }

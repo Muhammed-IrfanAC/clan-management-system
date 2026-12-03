@@ -3,8 +3,10 @@
  *
  * Wars in the main clans are played mirror: our lineup in map order (TH, then strength) meets theirs
  * position by position, one attack each. So a lineup's worth is the sum of each account's expected stars
- * (attack model, `slotExpectedStars`) against the base at its own position, and a strong TH17 can be
- * worth more than a weak TH19: the model prices the hit-up, the account's rating carries.
+ * (attack model, `expectedStars`) against the base at its own position, and a strong TH17 can be
+ * worth more than a weak TH19: the model prices the hit-up, the account's rating carries. A base also
+ * counts for where it sits among the opponent's bases of its TH (`baseRanks`): the top of a TH block is
+ * its most developed base, so our first TH19 meets a harder TH19 than our last one does.
  *
  * The opponents are unknown until the round is drawn. What we do know: the TH mix of the clans a clan
  * met last season, and how fast accounts have upgraded since — measured on our own family, which went
@@ -13,8 +15,14 @@
  * lineup is chosen for the best average over them. Offence only: defence is not counted.
  */
 
-/** Expected stars of one CWL slot against a base of each TH (key = defender TH). */
-export type StarsByTh = Readonly<Record<number, number>>;
+import { baseRanks } from './attackModel';
+
+/**
+ * Expected stars of one CWL slot against a base of each TH (key = defender TH): against the weakest, a
+ * mid and the strongest base of that TH (base rank −0.5, 0, +0.5), or one number when the base's rank
+ * makes no difference.
+ */
+export type StarsByTh = Readonly<Record<number, number | readonly [weakest: number, mid: number, strongest: number]>>;
 
 export interface ValuedAccount {
   playerTag: string;
@@ -91,15 +99,24 @@ export function opponentScenarios(mix: ThMix, shares: Readonly<Record<number, nu
   return UPGRADE_FACTORS.map((f) => lineupOf(upgradeMix(mix, shares, f, maxTh), size));
 }
 
-/** Expected stars of an account against a base of TH `th` (nearest known TH when that one is missing). */
-export function starsAgainst(a: ValuedAccount, th: number): number {
+/**
+ * Expected stars of an account against a base of TH `th` (nearest known TH when that one is missing)
+ * sitting at `baseRank` among the bases of its TH (+0.5 the strongest … −0.5 the weakest; a mid base by
+ * default), read between the three stored points.
+ */
+export function starsAgainst(a: ValuedAccount, th: number, baseRank = 0): number {
   const s = a.stars;
   if (!s) return 0;
-  if (s[th] != null) return s[th];
-  const keys = Object.keys(s).map(Number);
-  if (!keys.length) return 0;
-  const nearest = keys.reduce((best, k) => (Math.abs(k - th) < Math.abs(best - th) ? k : best));
-  return s[nearest];
+  let v = s[th];
+  if (v == null) {
+    const keys = Object.keys(s).map(Number);
+    if (!keys.length) return 0;
+    v = s[keys.reduce((best, k) => (Math.abs(k - th) < Math.abs(best - th) ? k : best))];
+  }
+  if (typeof v === 'number') return v;
+  const [weakest, mid, strongest] = v;
+  const r = Math.min(0.5, Math.max(-0.5, baseRank));
+  return r >= 0 ? mid + (strongest - mid) * (r / 0.5) : mid + (weakest - mid) * (-r / 0.5);
 }
 
 /** Our predicted map order: TH first, then family rank (unranked last), then name. */
@@ -110,11 +127,12 @@ export function mapOrder<A extends ValuedAccount>(a: A, b: A): number {
 /** Expected stars of a lineup in one mirror war, and of each of its slots. */
 export function mirrorStars<A extends ValuedAccount>(lineup: readonly A[], opponents: readonly number[]): { total: number; bySlot: number[] } {
   const ordered = [...lineup].sort(mapOrder);
-  const bySlot = ordered.map((a, i) => (i < opponents.length ? starsAgainst(a, opponents[i]) : 0));
+  const ranks = baseRanks(opponents);
+  const bySlot = ordered.map((a, i) => (i < opponents.length ? starsAgainst(a, opponents[i], ranks[i]) : 0));
   return { total: bySlot.reduce((s, x) => s + x, 0), bySlot };
 }
 
-/** What one account is worth on its own: expected stars against an average opponent base. */
+/** What one account is worth on its own: expected stars against an average opponent base (a mid base of each TH). */
 export function slotValue(a: ValuedAccount, scenarios: readonly (readonly number[])[]): number {
   if (!a.stars) return -1;
   let sum = 0;

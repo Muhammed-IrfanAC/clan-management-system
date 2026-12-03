@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   attackerSkill,
   baseLogit,
+  baseRanks,
   carriedStanding,
   COEFFICIENTS,
   leagueWeight,
@@ -20,6 +21,7 @@ import {
   tripleChance,
   UNKNOWN_LEAGUE_STRENGTH,
   UNRATED,
+  warPositions,
   type AccountRating,
   type StoredAttack,
 } from './attackModel';
@@ -53,6 +55,14 @@ describe('skill', () => {
     expect(mirrorChance(16, 31)).toBeLessThan(mirrorChance(16, 31, after(30)));
   });
 
+  it('does not rank an account lower for having played fewer wars, once past the newcomer discount', () => {
+    // A discount on the war count once did exactly that (−0.77 at 12 attacks against −0.28 at 57), tuned
+    // on unused attacks in wars already won 100%. What is left fades within a dozen attacks.
+    const after = (attacks: number): AccountRating => ({ ...UNRATED, attacks });
+    expect(attackerSkill(19, 33, after(57)) - attackerSkill(19, 33, after(12))).toBeLessThan(0.05);
+    expect(mirrorChance(19, 33, after(57)) - mirrorChance(19, 33, after(12))).toBeLessThan(0.01);
+  });
+
   it('treats a missing or zero tier as unranked', () => {
     expect(isUnranked(null)).toBe(true);
     expect(isUnranked(0)).toBe(true);
@@ -62,16 +72,16 @@ describe('skill', () => {
 
 describe('league strength', () => {
   it('reads a tier as the share of players at that TH in it or above', () => {
-    // Electro 32+ is the top ~3.1% of TH17s, ~19% of TH18s and ~55% of TH19s (ClashSpot 2026-11-27,
+    // Electro 32+ is the top ~3.1% of TH17s, ~17% of TH18s and ~50% of TH19s (ClashSpot 2026-12-03,
     // after the TH19 release moved the top of TH18 up a level).
-    expect(leagueTopShare(17, 32)).toBeCloseTo(0.0313, 3);
-    expect(leagueTopShare(18, 32)).toBeCloseTo(0.1947, 3);
-    expect(leagueTopShare(19, 32)).toBeCloseTo(0.5464, 3);
-    // The percentile, weighted by how spread out the TH's leagues are (TH17 ×1.19, TH9 ×0.45).
-    expect(leagueStrength(17, 32)).toBeCloseTo(-Math.log10(0.0313) * LEAGUE_SPREAD[17], 2);
+    expect(leagueTopShare(17, 32)).toBeCloseTo(0.0309, 3);
+    expect(leagueTopShare(18, 32)).toBeCloseTo(0.1719, 3);
+    expect(leagueTopShare(19, 32)).toBeCloseTo(0.5049, 3);
+    // The percentile, weighted by how spread out the TH's leagues are (TH17 ×1.20, TH9 ×0.46).
+    expect(leagueStrength(17, 32)).toBeCloseTo(-Math.log10(0.0309) * LEAGUE_SPREAD[17], 2);
     expect(LEAGUE_SPREAD[18]).toBe(1);
-    expect(LEAGUE_SPREAD[9]).toBeCloseTo(0.445, 2);
-    expect(LEAGUE_SPREAD[16]).toBeCloseTo(1.35, 2);
+    expect(LEAGUE_SPREAD[9]).toBeCloseTo(0.459, 2);
+    expect(LEAGUE_SPREAD[16]).toBeCloseTo(1.358, 2);
     // The same tier is far less rare at TH19 than at TH18.
     expect(leagueStrength(19, 34)).toBeLessThan(leagueStrength(18, 34));
   });
@@ -87,14 +97,17 @@ describe('league strength', () => {
 describe('baseLogit — parity with the fitting script', () => {
   // Fixtures printed by `scripts/attack-model/model.py --export` from the unrounded fit.
   it.each([
-    [{ attackerTh: 17, defenderTh: 17, leagueTier: 32, cwl: true }, 1.7106],
-    [{ attackerTh: 15, defenderTh: 17, leagueTier: 29, cwl: true }, 0.5697],
-    [{ attackerTh: 18, defenderTh: 17, leagueTier: 34, cwl: true }, 3.0137],
-    [{ attackerTh: 12, defenderTh: 15, leagueTier: 20, cwl: false, cleanup: true, secondAttack: true }, -1.176],
-    [{ attackerTh: 16, defenderTh: 17, leagueTier: 31, cwl: false, leagueImputed: true }, 1.9689],
-    [{ attackerTh: 10, defenderTh: 14, leagueTier: 12, cwl: true }, -2.2578],
-    [{ attackerTh: 19, defenderTh: 19, leagueTier: 34, cwl: true }, -0.1486],
-    [{ attackerTh: 19, defenderTh: 18, leagueTier: 35, cwl: false }, 2.3022],
+    [{ attackerTh: 17, defenderTh: 17, leagueTier: 32, cwl: true }, 1.8273],
+    [{ attackerTh: 15, defenderTh: 17, leagueTier: 29, cwl: true }, 0.6315],
+    [{ attackerTh: 18, defenderTh: 17, leagueTier: 34, cwl: true }, 2.9709],
+    [{ attackerTh: 12, defenderTh: 15, leagueTier: 20, cwl: false, cleanup: true, secondAttack: true }, -1.3017],
+    [{ attackerTh: 16, defenderTh: 17, leagueTier: 31, cwl: false, leagueImputed: true }, 1.952],
+    [{ attackerTh: 10, defenderTh: 14, leagueTier: 12, cwl: true }, -2.2643],
+    [{ attackerTh: 19, defenderTh: 19, leagueTier: 34, cwl: true }, -0.1387],
+    [{ attackerTh: 19, defenderTh: 18, leagueTier: 35, cwl: false }, 2.2144],
+    // Base strength: a near-top TH18 base at mirror, and a weak TH18 base a quarter of the map above the attacker.
+    [{ attackerTh: 18, defenderTh: 18, leagueTier: 33, cwl: true, baseRank: 0.45 }, 0.5453],
+    [{ attackerTh: 17, defenderTh: 18, leagueTier: 32, cwl: false, secondAttack: true, baseRank: -0.3, mapGap: 0.25 }, 1.4172],
   ])('%o → %f', (ctx, logit) => {
     expect(baseLogit(ctx)).toBeCloseTo(logit, 2);
   });
@@ -128,6 +141,47 @@ describe('triple chance and expected stars', () => {
   });
 });
 
+describe('base strength', () => {
+  it('ranks each base among the lineup’s bases of its own TH, strongest first', () => {
+    const r = baseRanks([19, 19, 19, 18, 17, 17]);
+    expect(r[0]).toBeCloseTo(1 / 3);
+    expect(r[1]).toBeCloseTo(0);
+    expect(r[2]).toBeCloseTo(-1 / 3);
+    expect(r[3]).toBe(0); // a TH's only base is a mid base
+    expect(r.slice(4)).toEqual([0.25, -0.25]);
+    expect(baseRanks([])).toEqual([]);
+  });
+
+  it('reads a war’s map from stored positions, which have gaps in CWL', () => {
+    const map = warPositions(
+      [{ tag: 'e3', th: 18, pos: 9 }, { tag: 'e1', th: 19, pos: 2 }, { tag: 'e2', th: 18, pos: 5 }, { tag: 'e4', th: 18, pos: 14 }],
+      [{ tag: '#B', pos: 30 }, { tag: '#A', pos: 4 }, { tag: '#GONE', pos: null }],
+    );
+    expect(map.defenders.get('e1')).toEqual({ baseRank: 0, share: 0.25 });
+    expect(map.defenders.get('e2')!.baseRank).toBeCloseTo(1 / 3); // the top TH18 base
+    expect(map.defenders.get('e4')).toMatchObject({ share: 1 });
+    expect(map.defenders.get('e4')!.baseRank).toBeCloseTo(-1 / 3);
+    expect([...map.attackers]).toEqual([['#A', 0.5], ['#B', 1]]); // no position: not on the map
+  });
+
+  it('makes the top base of a TH harder than its bottom one, and a base above the attacker’s place harder still', () => {
+    const mirror = { attackerTh: 18, defenderTh: 18, leagueTier: 33, cwl: true };
+    expect(baseLogit({ ...mirror, baseRank: 0.5 }) - baseLogit({ ...mirror, baseRank: -0.5 })).toBeCloseTo(COEFFICIENTS.baseRank);
+    expect(tripleChance({ ...mirror, baseRank: 0.5 })).toBeLessThan(tripleChance(mirror));
+    expect(tripleChance({ ...mirror, baseRank: -0.5 })).toBeGreaterThan(tripleChance(mirror));
+    expect(baseLogit({ ...mirror, mapGap: 0.3 })).toBeLessThan(baseLogit(mirror));
+    expect(baseLogit({ ...mirror, baseRank: 0, mapGap: 0 })).toBe(baseLogit(mirror));
+  });
+
+  it('credits a triple on the enemy’s best base more than one on its weakest', () => {
+    const base = baseLogit({ attackerTh: 18, defenderTh: 18, leagueTier: 33, cwl: false });
+    const attack = { tripled: true, at: 0, attackerTh: 18, cwl: false };
+    const top = stepRating(UNRATED, base + COEFFICIENTS.baseRank * 0.5, attack).rating.mean;
+    const bottom = stepRating(UNRATED, base - COEFFICIENTS.baseRank * 0.5, attack).rating.mean;
+    expect(top).toBeGreaterThan(bottom);
+  });
+});
+
 describe('rating filter — parity with the fitting script', () => {
   it('reproduces the exported synthetic history step by step', () => {
     const history = [
@@ -147,6 +201,29 @@ describe('rating filter — parity with the fitting script', () => {
     expect(r.mean).toBeCloseTo(-0.13268809989662284, 10);
     expect(r.variance).toBeCloseTo(0.34692784154695305, 10);
     expect(r.attacks).toBe(5);
+  });
+
+  it('counts the newcomer discount on the player: the exported history with an alt attacking in between', () => {
+    // model.py's second rating fixture: account #X as above, the same player's #Y in between.
+    const history = [
+      { tag: '#X', base: 1.2, at: 0, attackerTh: 16, cwl: false, tripled: true },
+      { tag: '#Y', base: 0.7, at: DAY / 24, attackerTh: 15, cwl: false, tripled: true },
+      { tag: '#X', base: 0.4, at: 1 * DAY, attackerTh: 16, cwl: false, tripled: false },
+      { tag: '#Y', base: 1.1, at: 2 * DAY, attackerTh: 15, cwl: true, tripled: true },
+      { tag: '#Y', base: 0.2, at: 3 * DAY, attackerTh: 15, cwl: true, tripled: false },
+      { tag: '#X', base: 1.8, at: 5 * DAY, attackerTh: 16, cwl: true, tripled: true },
+      { tag: '#X', base: 0.9, at: 6 * DAY, attackerTh: 17, cwl: true, tripled: true },
+      { tag: '#X', base: 1.5, at: 40 * DAY, attackerTh: 17, cwl: true, tripled: false },
+    ];
+    const ratings = new Map<string, AccountRating>();
+    history.forEach((h, seen) => {
+      ratings.set(h.tag, stepRating({ ...(ratings.get(h.tag) ?? UNRATED), playerAttacks: seen }, h.base, h).rating);
+    });
+    expect(ratings.get('#X')!.mean).toBeCloseTo(-0.16672754180796953, 10);
+    expect(ratings.get('#X')!.variance).toBeCloseTo(0.34915006559823913, 10);
+    expect(ratings.get('#Y')!.mean).toBeCloseTo(0.0789572595462402, 10);
+    expect(ratings.get('#Y')!.variance).toBeCloseTo(0.3132905112402733, 10);
+    expect(ratings.get('#X')!.attacks).toBe(5);
   });
 
   it('never lets the variance exceed the prior, even after a TH upgrade', () => {
@@ -204,6 +281,33 @@ describe('ratedHistory', () => {
     expect(history[0]).toMatchObject({ attackerTag: '#A', cwl: true, leagueTier: 33, leagueImputed: true });
   });
 
+  it('carries the strength of the base hit when the war’s map is known', () => {
+    const positions = new Map([
+      ['w1', warPositions(
+        [{ tag: '#E1', th: 16, pos: 1 }, { tag: '#E2', th: 16, pos: 2 }, { tag: '#E3', th: 15, pos: 3 }, { tag: '#E4', th: 15, pos: 4 }],
+        [{ tag: '#X', pos: 1 }, { tag: '#Y', pos: 2 }, { tag: '#A', pos: 3 }, { tag: '#Z', pos: 4 }],
+      )],
+    ]);
+    // Rows come back war by war: both w1 attacks, then w2's.
+    const [top, stranger, unmapped] = ratedHistory({
+      regular: [
+        row({ defender_tag: '#E1' }), // our #3 hits their #1, the stronger of two TH16 bases
+        row({ round_id: 'w2', defender_tag: '#E1' }), // a war with no stored map
+        row({ attack_order: 2, attacker_tag: '#NOPOS', defender_tag: '#E2' }), // attacker not on our map
+      ],
+      cwl: [],
+      current: new Map(),
+      positions,
+    });
+    expect(top.baseRank).toBeCloseTo(0.25);
+    expect(top.mapGap).toBeCloseTo(0.75 - 0.25);
+    expect(unmapped.baseRank).toBeUndefined();
+    expect(unmapped.mapGap).toBeUndefined();
+    expect(stranger.baseRank).toBeCloseTo(-0.25);
+    expect(stranger.mapGap).toBeUndefined();
+    expect(baseLogit(top)).toBeLessThan(baseLogit(unmapped));
+  });
+
   it('reads today’s tier at today’s TH for an attack made before an upgrade', () => {
     const [old] = ratedHistory({
       regular: [row({ attacker_th: 16, defender_th: 16, attacker_league_tier_id: null })],
@@ -211,10 +315,10 @@ describe('ratedHistory', () => {
       current: new Map([['#A', { tier: 33, th: 18 }]]),
     });
     expect(old).toMatchObject({ attackerTh: 16, leagueTier: 33, leagueTh: 18, leagueImputed: true });
-    // Electro 33 is the top ~23% of TH18s but the top 0.03% of TH16s — the attack is judged on the first.
+    // Electro 33 is the top ~9% of TH18s but the top 0.02% of TH16s — the attack is judged on the first.
     expect(old.leagueStrength).toBeCloseTo(leagueStrength(18, 33)); // no kept weeks: nothing to carry
     expect(baseLogit(old)).toBeLessThan(baseLogit({ ...old, leagueTh: undefined, leagueStrength: undefined }));
-    expect(leagueStrength(18, 33)).toBeLessThan(1);
+    expect(leagueStrength(18, 33)).toBeLessThan(leagueStrength(16, 33) / 2);
   });
 
   it('rates accounts from the history, oldest attack first', () => {
@@ -229,6 +333,46 @@ describe('ratedHistory', () => {
     const r = rateAccounts(history).get('#A')!;
     expect(r.attacks).toBe(2);
     expect(r.lastAt).toBe(Date.parse('2026-10-22T10:00:00Z'));
+  });
+});
+
+describe('rateAccounts — a player’s linked accounts', () => {
+  const attack = (attackerTag: string, day: number, tripled = true) => ({
+    attackerTag, at: day * DAY, tripled, attackerTh: 17, defenderTh: 17, leagueTier: 31, cwl: true, cleanup: false, secondAttack: false,
+  });
+  // Twenty attacks on the main, then the alt's first two.
+  const history = [...Array.from({ length: 20 }, (_, i) => attack('#MAIN', i)), attack('#ALT', 30, false), attack('#ALT', 31)];
+  const personOf = new Map([['#MAIN', 'p1'], ['#ALT', 'p1'], ['#IDLE', 'p1'], ['#OTHER', 'p2']]);
+
+  it('keeps a rating per account but counts the newcomer discount on the player', () => {
+    const linked = rateAccounts(history, personOf);
+    const alone = rateAccounts(history);
+    expect(linked.get('#ALT')!.attacks).toBe(2);
+    expect(linked.get('#ALT')!.playerAttacks).toBe(22);
+    expect(linked.get('#MAIN')!.playerAttacks).toBe(22); // the alt's later attacks included
+    // The main's own rating is untouched by the link: it attacked first.
+    expect(linked.get('#MAIN')!.mean).toBeCloseTo(alone.get('#MAIN')!.mean, 12);
+    // A known player's alt is not a newcomer: no discount in its chance or its skill.
+    const ctx = { attackerTh: 17, defenderTh: 17, leagueTier: 31, cwl: true };
+    expect(tripleChance(ctx, linked.get('#ALT'))).toBeGreaterThan(tripleChance(ctx, alone.get('#ALT')));
+    expect(tripleChance(ctx, { ...linked.get('#ALT')!, playerAttacks: undefined })).toBeLessThan(tripleChance(ctx, linked.get('#ALT')));
+    // Its miss was a bigger surprise without the discount, so the rating itself took it harder.
+    const first = (r: Map<string, AccountRating>) => r.get('#ALT')!.mean;
+    expect(first(rateAccounts(history.slice(0, 21), personOf))).toBeLessThan(first(rateAccounts(history.slice(0, 21))));
+  });
+
+  it('returns a linked account with no attacks as unrated but known, and leaves strangers out', () => {
+    const linked = rateAccounts(history, personOf);
+    expect(linked.get('#IDLE')).toEqual({ ...UNRATED, playerAttacks: 22 });
+    expect(linked.has('#OTHER')).toBe(false);
+    const ctx = { attackerTh: 17, defenderTh: 17, leagueTier: 31, cwl: true };
+    expect(tripleChance(ctx, linked.get('#IDLE'))).toBeGreaterThan(tripleChance(ctx, UNRATED));
+  });
+
+  it('treats an unlinked account as its own player', () => {
+    const r = rateAccounts([attack('#SOLO', 0), attack('#SOLO', 1)], personOf).get('#SOLO')!;
+    expect(r.playerAttacks).toBe(2);
+    expect(r.mean).toBeCloseTo(rateAccounts([attack('#SOLO', 0), attack('#SOLO', 1)]).get('#SOLO')!.mean, 12);
   });
 });
 

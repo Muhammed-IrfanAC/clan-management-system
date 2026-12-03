@@ -41,6 +41,8 @@ interface PlannerState {
   lineupHistory: ObservedLineup[];
   /** The family strength ranking the labels are read against (familyStrength.ts). */
   ranking: FamilyRanking | undefined;
+  /** The 06:00 UTC (ISO) the roster's ratings describe; they are taken once a day (ratingSnapshot.ts). */
+  ratingsAsOf: string | null;
 
   loading: boolean;
   savingOverrideKey: string | null; // `${round}:${tag}`
@@ -89,6 +91,7 @@ export const useCwlPlannerStore = create<PlannerState>((set, get) => ({
   groupClans: [],
   lineupHistory: [],
   ranking: undefined,
+  ratingsAsOf: null,
   loading: true,
   savingOverrideKey: null,
   savingFlagTag: null,

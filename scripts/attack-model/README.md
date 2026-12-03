@@ -10,8 +10,8 @@ All data stays in `/data/` (git-ignored): it is prod player data and must never 
 
 | File | From |
 |---|---|
-| `attacks.csv` | `export_attacks.sql` against a **restored** prod dump (never against prod itself) |
-| `misses.csv` | `export_misses.sql`, the same way: every missed attack, for the reliability part |
+| `attacks.csv` | `export_attacks.sql` against a **restored** prod dump (never against prod itself); includes each attack's map positions, for base strength |
+| `misses.csv` | `export_misses.sql`, the same way: every real missed attack (not unused attacks in wars that ended 100%), for the reliability check |
 | `league_weeks.csv` | `export_league_weeks.sql`, the same way: the Ranked weeks the app keeps (`ranked_league_weeks`, migration 050) |
 | `players.json`, `warlogs.json` | `fetch.mjs` — the CoC API's league history (~5 weeks), current profiles, war logs |
 | `th_by_league-<date>.json` | ClashSpot's players-per-league chart per TH (`data/clashspot/`; see below) |
@@ -48,7 +48,7 @@ Options after the ClashSpot file:
 
 - `--export` — refit on everything and print the constants and parity fixtures (below).
 - `--rating=prior,drift,bump,w_reg` / `--newcomer=size,fade` — the filter settings the app SHIPS. Without
-  them the dev-tuned ones are used; pass the shipped ones so the reliability tuning and the stepRating
+  them the dev-tuned ones are used; pass the shipped ones so the newcomer tuning and the stepRating
   fixture match the app. (2026-11-27: the dev grid's pick was no better held out than 0.4,0,0.3,1.)
 - `--previous=<older counts>.json@<ISO time>` — read leagues before that time on an older ClashSpot
   snapshot (league eras around a TH release). Tried at the TH19 release: within noise of one table, so
@@ -93,10 +93,26 @@ parity fixtures for `attackModel.test.ts`. Paste both, then run
   `ratingLoad.ts`). That was neutral against all history on held-out weeks, and it lets a rating keep
   up with a player who improved. `model.py` replays exactly that, rebuilding each day's ratings from
   the window before it (`run_windowed`).
-- The few-wars discount has two parts, both tuned on that replay with the same tie rule: among grid
-  settings within 0.0005 of the best dev score, the slowest fade wins.
-  - The attack part (`RATING.newcomerPenalty` / `newcomerFadeAttacks`) is tuned on attacks made.
-  - The reliability part (`RELIABILITY`) is tuned on war slots (attacks made plus `misses.csv`).
+- The newcomer discount (`RATING.newcomerPenalty` / `newcomerFadeAttacks`) is tuned on that replay, on
+  attacks made: among grid settings within 0.0005 of the best dev score, the slowest fade wins.
+  It counts the PLAYER's attacks, all linked accounts together (`person` in `attacks.csv`, from
+  `player_accounts.person_id` as linked at the time of the dump; an unlinked account is its own
+  player). A known player's alt is not a newcomer: counted per account, alts with under 8 attacks whose
+  player had 15+ elsewhere tripled 83% against 73% predicted (n 65). Five-fold held out: no discount
+  0.3895, per account 0.3883, per player 0.3880. An `attacks.csv` without the column falls back to
+  per account, with a printed note.
+- A player's accounts are otherwise NOT linked (tested 2026-12-03, not adopted): a rating shared
+  across a person's accounts scored 0.3881 a quarter shared and 0.3897 fully shared against 0.3883 per
+  account; a sibling's higher league and "the player's highest account" added nothing as features.
+- Whether a planned attack is made at all is not modelled. `model.py` prints the real miss rate as a check
+  (2026-11-27 data: 22 of 1,155 CWL slots, 1.9%). The discount that once stood here was tuned on every
+  unused attack, 680 of 741 of which were unused attacks in regular wars already won 100%; scored on real
+  misses it was worse than no discount (CWL slot log loss 0.488 → 0.514). A flat rate and the account's own
+  miss record were tried and did no better than nothing. Re-test if a season shows many more real misses.
+- Base strength (`baseRank`, `mapGap`) comes from the position columns of `attacks.csv`. The app computes
+  the same from `opponent_lineup` and the members' map positions (`warPositions` in `attackModel.ts`), in
+  `ratingLoad.ts` for the ratings and from the planned lineups for predictions. Held out over five
+  two-week periods (rolling origin, not the single dev/test split above): 0.3941 → 0.3882, better in 4 of 5.
 - The league feature is the percentile weighted by the TH's league spread (`SPREAD` / `LEAGUE_SPREAD`),
   with TH18's own fitted correction, carried as the best weekly standing of the last 8 weeks.
   `model.py` builds those weeks from `players.json`'s league history, with each week booked to the TH
@@ -113,8 +129,13 @@ parity fixtures for `attackModel.test.ts`. Paste both, then run
 - The standard test period (from 2026-11-09 on the 2026-11-27 data) cannot score anything TH19: the base
   is fitted on data before it, which has no TH19. TH19 was checked separately, fitting on everything
   before 2026-11-23 and scoring that week.
+- The TH19 terms are still those of the release's first 11 days (138 TH19 attacks): the model gives a
+  median TH19 a lower chance on a TH19 base than a median TH18. Refit on a dump taken after the December
+  2026 CWL, re-test `--defender-th19`, and compare the draft's predicted stars with each TH's actual ones.
+- Two-or-more-level hit-ups by TH15+ read about five points high held out (CWL: 53% predicted, 47.5%
+  tripled), and nothing held out includes a hit-up into a TH19.
 - With one test period of about 30 wars, the rating's edge over base + league is consistent but not
   yet statistically confirmed. Re-run it as data grows.
-- The ClashSpot counts are a snapshot (2026-11-27). A new TH release or a league rework shifts the
+- The ClashSpot counts are a snapshot (2026-12-03; TH19 was still growing about 20% a week then). A new TH release or a league rework shifts the
   percentiles — the TH19 release moved Legend III+ from the top 2.6% of TH18s to the top 0.19% — so
   refresh them along with the fit.

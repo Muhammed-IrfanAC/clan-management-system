@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { planSeason, type PlannerAccount, type PlannerRound } from './planner';
-import { attackerSkill, slotExpectedStars as expectedStars, slotTripleChance as tripleChance, UNRATED } from './attackModel';
+import { attackerSkill, expectedStars, tripleChance, UNRATED } from './attackModel';
 
 // TH16 leagues: Electro 32 is the top ~0.3% of TH16s, Dragon 28 the top ~18%.
 const STRONG = 32;
@@ -151,6 +151,23 @@ describe('planSeason', () => {
     expect(first.expectedStars).toBeCloseTo((expectedStars(cwl(17, 17, 33)) + expectedStars(cwl(17, 18, 33))) / 2);
     expect(first.tripleChance).toBeCloseTo((tripleChance(cwl(17, 17, 33)) + tripleChance(cwl(17, 18, 33))) / 2);
     expect(second.expectedStars).toBeCloseTo((expectedStars(cwl(15, 15, 31)) + expectedStars(cwl(15, 16, 31))) / 2);
+  });
+
+  it('scores each slot against how strong its mirror base is for its TH', () => {
+    const plan = planSeason({
+      warSize: 3,
+      accounts: [acc('a', { thLevel: 18, leagueTier: 34 }), acc('b', { thLevel: 18, leagueTier: 33 }), acc('c', { thLevel: 18, leagueTier: 32 })],
+      rounds: rounds(1, { enemyLineup: [18, 18, 18] }),
+      futureOpponents: [],
+    });
+    const stars = (tier: number, baseRank: number) => expectedStars({ ...cwl(18, 18, tier), baseRank });
+    const [top, mid, bottom] = plan.rounds[0].lineup;
+    // Their three TH18 bases in map order: the strongest of the block, a mid one, the weakest.
+    expect(top.expectedStars).toBeCloseTo(stars(34, 1 / 3));
+    expect(mid.expectedStars).toBeCloseTo(stars(33, 0));
+    expect(bottom.expectedStars).toBeCloseTo(stars(32, -1 / 3));
+    expect(top.tripleChance).toBeCloseTo(tripleChance({ ...cwl(18, 18, 34), baseRank: 1 / 3 }));
+    expect(stars(34, 1 / 3)).toBeLessThan(stars(34, 0));
   });
 
   it('caps a war that has more forced-in accounts than slots', () => {

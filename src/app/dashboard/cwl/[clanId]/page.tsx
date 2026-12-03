@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, CalendarRange, Activity } from 'lucide-react';
 import { useCwlPlannerStore } from '@/lib/stores/cwlPlannerStore';
+import { ratingsAsOfText } from '@/lib/cwl/ratingDay';
 import { useClanName } from '@/components/cwl/useClanName';
 import { useSeasonLabel } from '@/components/cwl/useSeasonLabel';
 import Toast from '@/components/ui/Toast';
@@ -37,6 +38,7 @@ export default function CwlClanPlannerPage({
   const loadSeasons = useCwlPlannerStore((s) => s.loadSeasons);
   const load = useCwlPlannerStore((s) => s.load);
   const loading = useCwlPlannerStore((s) => s.loading);
+  const ratingsAsOf = useCwlPlannerStore((s) => s.ratingsAsOf);
   const loadedSeason = useCwlPlannerStore((s) => s.seasonId);
   const toast = useCwlPlannerStore((s) => s.toast);
   const setToast = useCwlPlannerStore((s) => s.setToast);
@@ -77,7 +79,7 @@ export default function CwlClanPlannerPage({
             <h1 style={{ fontSize: '2rem', margin: 0 }}>{clanName(clanId)} · War Planner</h1>
           </div>
           <p className="text-muted" style={{ margin: '4px 0 0' }}>
-            Everyone to 8★ first, then the most clan stars. Mirror hits; strength is TH against Ranked league.
+            Everyone to 8★ first, then the most clan stars. Mirror hits; strength is TH against Ranked league. {ratingsAsOfText(ratingsAsOf)}
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)', flexWrap: 'wrap' }}>

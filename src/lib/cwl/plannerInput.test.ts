@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildPlannerInput, enemyThByPosition, livePendingStars, plannerRoster, warMapSlots, type PlannerSource } from './plannerInput';
-import { slotExpectedStars as expectedStars, UNRATED } from './attackModel';
+import { expectedStars, UNRATED } from './attackModel';
 
 const cwl = (attackerTh: number, defenderTh: number, leagueTier: number | null) => ({ attackerTh, defenderTh, leagueTier, cwl: true });
 
@@ -208,6 +208,21 @@ describe('livePendingStars', () => {
     expect([...pending.keys()].sort()).toEqual(['live:#A', 'live:#G']);
     expect(pending.get('live:#A')).toBeCloseTo(expectedStars(cwl(16, 17, 32))); // +1 against slot 1
     expect(pending.get('live:#G')).toBeCloseTo(expectedStars(cwl(16, 16, null))); // unknown league, same TH
+  });
+
+  it('scores a pending attack against how strong its mirror base is for its TH', () => {
+    const pending = livePendingStars({
+      roster: [{ playerTag: '#A', name: 'A', thLevel: 16, leagueTier: 32 }, { playerTag: '#B', name: 'B', thLevel: 16, leagueTier: 32 }],
+      rounds: [{ id: 'live', round_number: 1, state: 'inWar', opponent_tag: '#X', opponent_lineup: [{ tag: 'e1', th: 16, pos: 1 }, { tag: 'e2', th: 16, pos: 2 }], team_size: 15 }],
+      members: [
+        { round_id: 'live', player_tag: '#A', attacks_used: 0, stars: 0, map_position: 1 },
+        { round_id: 'live', player_tag: '#B', attacks_used: 0, stars: 0, map_position: 2 },
+      ],
+    });
+    // Two TH16 bases: #A's mirror is the stronger one, #B's the weaker.
+    expect(pending.get('live:#A')).toBeCloseTo(expectedStars({ ...cwl(16, 16, 32), baseRank: 0.25 }));
+    expect(pending.get('live:#B')).toBeCloseTo(expectedStars({ ...cwl(16, 16, 32), baseRank: -0.25 }));
+    expect(pending.get('live:#A')!).toBeLessThan(pending.get('live:#B')!);
   });
 
   it('finds the mirror base by war-map slot, not by the raw CWL map position', () => {
