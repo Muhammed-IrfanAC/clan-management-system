@@ -13,7 +13,7 @@ import { benchLimitForClan } from './allocation';
 import { draft, miniStartIndex, planClans, type DraftAccount, type DraftClan, type DraftSettings } from './draft';
 import { loadFamilyStrengthWithRatings } from './familyStrengthLoad';
 import { averageMix, upgradeShares, type StarsByTh, type ThMix } from './lineupValue';
-import { MAX_TH, slotExpectedStars, UNRATED, type SkillTier } from './attackModel';
+import { expectedStars, MAX_TH, UNRATED, type SkillTier } from './attackModel';
 import type { CWLConstraints } from '@/types/database';
 
 export interface DraftAccountView extends DraftAccount {
@@ -121,9 +121,11 @@ export async function loadDraft(seasonId: string): Promise<DraftData> {
     accounts: family.accounts.map((a) => {
       // Unranked accounts are never planned (leadership's rule), so they get no value.
       const rating = family.ratings.get(a.playerTag) ?? UNRATED;
-      const stars: StarsByTh | null = a.rank == null ? null : Object.fromEntries(DEFENDER_THS.map((th) => [th, slotExpectedStars({
-        attackerTh: a.thLevel, defenderTh: th, leagueTier: a.leagueTier, cwl: true, leagueStrength: a.leagueCarry?.strength,
-      }, rating)]));
+      // Against the weakest, a mid and the strongest base of each TH (lineupValue reads between them).
+      const against = (th: number, baseRank: number) => expectedStars({
+        attackerTh: a.thLevel, defenderTh: th, leagueTier: a.leagueTier, cwl: true, leagueStrength: a.leagueCarry?.strength, baseRank,
+      }, rating);
+      const stars: StarsByTh | null = a.rank == null ? null : Object.fromEntries(DEFENDER_THS.map((th) => [th, [against(th, -0.5), against(th, 0), against(th, 0.5)] as const]));
       return {
         playerTag: a.playerTag,
         name: a.name,

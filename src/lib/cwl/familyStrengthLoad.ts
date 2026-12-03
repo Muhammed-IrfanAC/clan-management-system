@@ -2,7 +2,8 @@
  * The family strength ranking (familyStrength.ts) over every account in a family clan now, every
  * account signed up for a running CWL in one of our clans, and any account away from the family that
  * played AWAY_MIN_WARS+ wars with us in the last AWAY_WINDOW_DAYS,
- * with the ratings and records from their war history (ratingLoad.ts). Server-only.
+ * with the ratings and records from their war history — the day's, as of 06:00 UTC (ratingSnapshot.ts),
+ * so the ranking and its labels hold still through the day. Server-only.
  *
  * Behind the Strength page, and the source of the label cuts the CWL planner uses, so a label means
  * the same on both: goat is one of the family's top five wherever it is shown.
@@ -10,7 +11,7 @@
 import { supabase } from '@/lib/supabase';
 import { normalizeLeagueTier } from './leagues';
 import { AWAY_MIN_WARS, AWAY_WINDOW_DAYS, onLeaderboard, rankFamily, type FamilyRanking, type FamilyStrengthAccount } from './familyStrength';
-import { loadAccountHistory } from './ratingLoad';
+import { loadDailyHistory } from './ratingSnapshot';
 import type { AccountRating } from './attackModel';
 
 type AccountRow = {
@@ -80,13 +81,13 @@ export async function cwlSignupTags(): Promise<Set<string>> {
   return new Set(((data as { members: { tag: string }[] }[]) || []).flatMap((g) => g.members.map((m) => m.tag)));
 }
 
-export async function loadFamilyStrength(): Promise<FamilyRanking & { accounts: FamilyStrengthAccount[] }> {
-  const { cuts, goats, accounts } = await loadFamilyStrengthWithRatings();
-  return { cuts, goats, accounts };
+export async function loadFamilyStrength(): Promise<FamilyRanking & { accounts: FamilyStrengthAccount[]; ratingsAsOf: string }> {
+  const { cuts, goats, accounts, ratingsAsOf } = await loadFamilyStrengthWithRatings();
+  return { cuts, goats, accounts, ratingsAsOf };
 }
 
-/** The ranking plus each account's full rating (mean AND variance), for callers that predict attacks. */
-export async function loadFamilyStrengthWithRatings(): Promise<FamilyRanking & { accounts: FamilyStrengthAccount[]; ratings: Map<string, AccountRating> }> {
+/** The accounts on the ranking (`onLeaderboard`), before they are rated. Also what the day's rating snapshot covers. */
+export async function leaderboardRows() {
   const [wars, signups] = await Promise.all([recentWarCounts(), cwlSignupTags()]);
   // In a family clan now, signed up for a running CWL, or away with AWAY_MIN_WARS+ recent wars (onLeaderboard).
   const awayTags = [...new Set([...[...wars].filter(([, n]) => n >= AWAY_MIN_WARS).map(([tag]) => tag), ...signups])];
@@ -113,7 +114,18 @@ export async function loadFamilyStrengthWithRatings(): Promise<FamilyRanking & {
       cwlSignup: signups.has(a.player_tag),
     }))
     .filter(onLeaderboard);
-  const { ratings, records, carries } = await loadAccountHistory(rows);
+  return rows;
+}
+
+/**
+ * The ranking plus each account's full rating (mean AND variance), for callers that predict attacks.
+ * `ratingsAsOf` (ISO) is the 06:00 UTC the ratings describe.
+ */
+export async function loadFamilyStrengthWithRatings(): Promise<
+  FamilyRanking & { accounts: FamilyStrengthAccount[]; ratings: Map<string, AccountRating>; ratingsAsOf: string }
+> {
+  const rows = await leaderboardRows();
+  const { ratings, records, carries, asOf } = await loadDailyHistory(rows);
   const ranked = rankFamily(
     rows.map((r) => {
       const c = carries.get(r.playerTag);
@@ -129,6 +141,7 @@ export async function loadFamilyStrengthWithRatings(): Promise<FamilyRanking & {
       record: records.get(a.playerTag) ?? null,
     })),
     ratings,
+    ratingsAsOf: new Date(asOf).toISOString(),
   };
 }
 

@@ -8,6 +8,7 @@ import { scanRuleViolations } from './rules/scan';
 import { alertKickedArrivals } from './kicks/arrivals';
 import { alertUnlinkedArrivals, settleUnlinkedJoinAlerts } from './unlinked/joinAlert';
 import { syncTownHallRoles } from './members/thRoleSync';
+import { takeRatingSnapshot } from './cwl/ratingSnapshotSync';
 import { postWeeklyStats } from './warStats/weeklyPost';
 import { refreshWarPreferences } from './cwl/warPreferenceSync';
 import { syncRankedAttacks } from './ranked/attackSync';
@@ -330,6 +331,21 @@ async function safeSyncRankedAttacks(syncStartedAt: number) {
   }
 }
 
+/**
+ * Store the day's attack-model ratings, as of 06:00 UTC (`cwl/ratingSnapshotSync.ts`): what the strength
+ * page, the war planner and the roster draft read, so plans hold still while a war is being fought.
+ * Once a day; runs after the war ingestion. Fail-safe — until it has run, pages compute the same day's
+ * ratings live.
+ */
+async function safeTakeRatingSnapshot(syncStartedAt: number) {
+  try {
+    return await takeRatingSnapshot({ deadline: syncStartedAt + SYNC_DEADLINE_MS });
+  } catch (err) {
+    console.error('Rating snapshot error (non-fatal):', err);
+    return null;
+  }
+}
+
 async function safeSyncTownHallRoles(syncStartedAt: number) {
   try {
     return await syncTownHallRoles({ deadline: syncStartedAt + SYNC_DEADLINE_MS });
@@ -432,6 +448,7 @@ async function runSyncPass(clanId?: string) {
     results.flatMap((r) => (r.firstSync ? [] : r.arrivals)),
   );
   const warPreferences = await safeRefreshWarPreferences(syncStartedAt);
+  const ratingSnapshot = await safeTakeRatingSnapshot(syncStartedAt);
   const thRoles = await safeSyncTownHallRoles(syncStartedAt);
   const weeklyStats = await safePostWeeklyStats(syncStartedAt);
   const rankedAttacks = await safeSyncRankedAttacks(syncStartedAt);
@@ -443,6 +460,7 @@ async function runSyncPass(clanId?: string) {
     totalUpdated: results.reduce((acc, r) => acc + r.count, 0),
     ...steps,
     warPreferences,
+    ratingSnapshot,
     thRoles,
     weeklyStats,
     rankedAttacks,

@@ -13,8 +13,9 @@
  *    the API has no war weight), then Ranked tier. Because positions shift whenever the lineup changes,
  *    a round is always evaluated as a whole lineup, never one player at a time.
  *  - Per-attack expectation comes from the attack model (attackModel.ts): the chance of a triple from
- *    the TH levels hit up or down, the attacker's TH and league, and the account's own rating learned
- *    from its war history.
+ *    the TH levels hit up or down, the attacker's TH and league, the account's own rating learned from
+ *    its war history, and how strong the base is for its TH (its place among the opponent's bases of
+ *    that TH: the top TH19 base is far harder than the bottom one).
  *  - The next war's opponent is known once its prep day starts; for later rounds we only know WHICH
  *    clans are left, not the order, so an unrevealed round is scored as the average over every
  *    remaining opponent. Only revealed rounds can therefore be told apart as easy or tough — the
@@ -33,10 +34,11 @@
  */
 import {
   attackerSkill,
+  baseRanks,
+  expectedStars,
   leagueTopShare,
   mirrorChance,
-  slotExpectedStars,
-  slotTripleChance,
+  tripleChance,
   UNRATED,
   type AccountRating,
   type AttackContext,
@@ -204,42 +206,57 @@ export interface SeasonPlan {
 
 // ---------------------------------------------------------------------------------------------
 
+/** An opponent base as the model reads it: its TH and its place among the lineup's bases of that TH. */
+interface Base {
+  th: number;
+  /** attackModel `baseRank`: +0.5 the strongest base of its TH, −0.5 the weakest. */
+  rank: number;
+}
+
 interface Acc extends PlannerAccount {
-  /** Expected stars / triple chance against a base of this TH (a CWL hit), memoised per TH. */
-  expect: (enemyTh: number) => number;
-  chance: (enemyTh: number) => number;
+  /** Expected stars / triple chance against such a base (a CWL mirror hit), memoised per base. */
+  expect: (enemyTh: number, baseRank: number) => number;
+  chance: (enemyTh: number, baseRank: number) => number;
   committed: number;
   exclusion: ExclusionReason | null;
 }
 
-/** The attack model bound to one account, cached per enemy TH — the search asks the same few THs thousands of times. */
+/** The attack model bound to one account, cached per base — the search asks the same few bases thousands of times. */
 function modelFor(a: PlannerAccount): Pick<Acc, 'expect' | 'chance'> {
-  const ctx = (enemyTh: number): AttackContext => ({
+  const ctx = (enemyTh: number, baseRank: number): AttackContext => ({
     attackerTh: a.thLevel,
     defenderTh: enemyTh,
     leagueTier: a.untracked ? null : a.leagueTier,
     cwl: true,
     leagueStrength: a.leagueCarry?.strength,
+    baseRank,
   });
   const rating = a.rating ?? UNRATED;
-  const memo = (fn: (th: number) => number) => {
+  const memo = (fn: (th: number, baseRank: number) => number) => {
     const cache = new Map<number, number>();
-    return (th: number) => {
-      let v = cache.get(th);
-      if (v === undefined) cache.set(th, (v = fn(th)));
+    return (th: number, baseRank: number) => {
+      // A base rank is a multiple of 1/(2 × bases of that TH): a thousandth tells any two apart.
+      const key = th * 10_000 + Math.round((baseRank + 0.5) * 1000);
+      let v = cache.get(key);
+      if (v === undefined) cache.set(key, (v = fn(th, baseRank)));
       return v;
     };
   };
   return {
-    // A planned slot: the attack's chance and the risk it is never made (attackModel RELIABILITY).
-    expect: memo((th) => slotExpectedStars(ctx(th), rating)),
-    chance: memo((th) => slotTripleChance(ctx(th), rating)),
+    expect: memo((th, baseRank) => expectedStars(ctx(th, baseRank), rating)),
+    chance: memo((th, baseRank) => tripleChance(ctx(th, baseRank), rating)),
   };
 }
 
-/** Average of a per-TH value over the bases a slot may face; the account's own TH when unknown. */
-function over(ths: number[] | null, a: Acc, fn: (th: number) => number): number {
-  return ths ? ths.reduce((s, th) => s + fn(th), 0) / ths.length : fn(a.thLevel);
+/** Average of a per-base value over the bases a slot may face; a mid base of the account's own TH when unknown. */
+function over(bases: Base[] | null, a: Acc, fn: (th: number, baseRank: number) => number): number {
+  return bases ? bases.reduce((s, b) => s + fn(b.th, b.rank), 0) / bases.length : fn(a.thLevel, 0);
+}
+
+/** A lineup's THs in map order as bases, each with its place among the lineup's bases of its TH. */
+function basesOf(ths: readonly number[]): Base[] {
+  const ranks = baseRanks(ths);
+  return ths.map((th, i) => ({ th, rank: ranks[i] }));
 }
 
 /** Predicted map order: TH, then observed war order, then Ranked tier, then name/tag for stability. */
@@ -264,28 +281,26 @@ function exclusionOf(a: PlannerAccount): ExclusionReason | null {
   return null;
 }
 
-/** The opponent at each map position: one TH when revealed, every remaining opponent's otherwise. */
-function enemyPositions(round: PlannerRound, warSize: number, futureOpponents: number[][]): (number[] | null)[] {
-  const out: (number[] | null)[] = [];
+/** The opponent at each map position: one base when revealed, every remaining opponent's otherwise. */
+function enemyPositions(round: PlannerRound, warSize: number, futureOpponents: number[][]): (Base[] | null)[] {
+  const out: (Base[] | null)[] = [];
   if (round.enemyLineup) {
-    for (let k = 0; k < warSize; k++) {
-      const th = round.enemyLineup[k];
-      out.push(th == null ? null : [th]);
-    }
+    const bases = basesOf(round.enemyLineup);
+    for (let k = 0; k < warSize; k++) out.push(bases[k] ? [bases[k]] : null);
     return out;
   }
   // An opponent's likely lineup is its strongest `warSize` members, in TH order.
-  const lineups = futureOpponents.map((roster) => roster.slice().sort((x, y) => y - x).slice(0, warSize));
+  const lineups = futureOpponents.map((roster) => basesOf(roster.slice().sort((x, y) => y - x).slice(0, warSize)));
   for (let k = 0; k < warSize; k++) {
-    const ths = lineups.map((l) => l[k]).filter((th): th is number => th != null);
-    out.push(ths.length ? ths : null);
+    const bases = lineups.map((l) => l[k]).filter((b): b is Base => b != null);
+    out.push(bases.length ? bases : null);
   }
   return out;
 }
 
 interface RoundCtx {
   round: PlannerRound;
-  enemy: (number[] | null)[];
+  enemy: (Base[] | null)[];
   forced: Acc[]; // forced in, already capped to warSize
   overForced: boolean;
   pool: Acc[]; // eligible, not forced, available — the accounts the planner may choose from
@@ -520,7 +535,7 @@ export function planSeason(input: PlannerInput): SeasonPlan {
       thLevel: a.thLevel,
       tier: display.get(a.playerTag)!.tier,
       mapPosition: k + 1,
-      enemyTh: known ? (ctx.enemy[k]?.[0] ?? null) : null,
+      enemyTh: known ? (ctx.enemy[k]?.[0]?.th ?? null) : null,
       tripleChance: over(ctx.enemy[k], a, a.chance),
       expectedStars: ev.stars.get(a.playerTag)!,
       reason: ctx.forced.includes(a) ? 'forced_in' : a.committed < target - EPS ? 'chasing' : 'strength',

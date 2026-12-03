@@ -14,7 +14,7 @@
  *    scored against the group's clans this clan has not been drawn against yet.
  */
 import type { LineupBase } from '@/types/database';
-import { slotExpectedStars, UNRATED, type AccountRating } from './attackModel';
+import { baseRanks, expectedStars, UNRATED, type AccountRating } from './attackModel';
 import type { PlannerAccount, PlannerInput, PlannerRound } from './planner';
 import type { FamilyRanking, LeagueCarryView } from './familyStrength';
 import { observedWarOrder, type ObservedLineup } from './warOrder';
@@ -208,11 +208,14 @@ export function livePendingStars(
     const acc = accountByTag.get(m.player_tag);
     const thLevel = acc?.thLevel ?? 0;
     const slot = slots.get(key);
-    const defenderTh = (slot != null ? enemyThByPosition(live.opponent_lineup)?.[slot - 1] : undefined) ?? thLevel;
+    const enemy = enemyThByPosition(live.opponent_lineup);
+    const defenderTh = (slot != null ? enemy?.[slot - 1] : undefined) ?? thLevel;
+    // How strong the mirror base is for its TH; a mid base when the enemy lineup is not stored.
+    const baseRank = slot != null && enemy?.[slot - 1] != null ? baseRanks(enemy)[slot - 1] : 0;
     out.set(
       key,
-      slotExpectedStars(
-        { attackerTh: thLevel, defenderTh, leagueTier: acc && !acc.untracked ? acc.leagueTier : null, cwl: true, leagueStrength: acc?.leagueCarry?.strength },
+      expectedStars(
+        { attackerTh: thLevel, defenderTh, leagueTier: acc && !acc.untracked ? acc.leagueTier : null, cwl: true, leagueStrength: acc?.leagueCarry?.strength, baseRank },
         acc?.rating ?? UNRATED,
       ),
     );

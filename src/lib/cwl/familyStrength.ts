@@ -41,9 +41,9 @@ export interface SkillCuts {
 
 /**
  * Only for when no family ranking is supplied (unit tests): the cuts the live family produced on
- * the prod data of 2026-11-04. The app always ranks the live family.
+ * the data of 2026-12-03. The app always ranks the live family.
  */
-export const FALLBACK_SKILL_CUTS: SkillCuts = { goatFrom: 1.91, strongFrom: 0.98, mediumFrom: -0.14 };
+export const FALLBACK_SKILL_CUTS: SkillCuts = { goatFrom: 2.02, strongFrom: 1.2, mediumFrom: 0.19 };
 
 export function familyCuts(skills: readonly number[]): SkillCuts {
   const s = [...skills].sort((a, b) => b - a);

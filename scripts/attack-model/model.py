@@ -5,9 +5,11 @@ Usage (see README.md for producing the inputs):
     python -I scripts/attack-model/model.py <dataDir> <clashspot th_by_league.json> [--export]
 
 P(3★) per attack = logistic(base + rating).
-  base    hit-up level, attacker TH, war type, cleanup, second attack, and the Ranked league as a
-          TH-relative percentile. Fitted jointly with a static intercept per account, so the hit-up
-          effects are not flattered by the best players being the ones who take hit-ups.
+  base    hit-up level, attacker TH, war type, cleanup, second attack, the Ranked league as a
+          TH-relative percentile, and the base's strength: where it sits among the bases of its own TH
+          and how far above the attacker's own map position it is. Fitted jointly with a static
+          intercept per account, so the hit-up effects are not flattered by the best players being the
+          ones who take hit-ups.
   rating  an online Bayesian logistic filter per account (mean + variance), predicting every attack
           BEFORE its result is seen — exactly what the app does.
 
@@ -118,6 +120,26 @@ def tier_at(r):
     later = [h for h in hist if h['leagueSeasonId'] > week]  # a skipped week keeps its tier
     return ((later[0]['leagueTierId'] - BASE_ID) if later else cur, False)
 
+
+# Base strength. A TH's bases are not alike: the game orders the map by war weight, so the top base of
+# a TH block is its most developed. base_rank is the base's place among the opponent's bases of its own
+# TH (+0.5 = the strongest, −0.5 = the weakest); map_gap is how far above the attacker's own place on
+# the map the base sits, as a share of the map (0 in a mirror hit). Both from export_attacks.sql's
+# position columns (attackModel.ts `warPositions` computes the same in the app).
+if 'def_slot' in att.columns:
+    att['base_rank'] = (0.5 - (att.def_in_th - 0.5) / att.def_n_th).fillna(0.0)
+    att['map_gap'] = (att.att_slot / att.att_n - att.def_slot / att.def_n).fillna(0.0)
+else:
+    att['base_rank'] = att['map_gap'] = 0.0
+    print('(attacks.csv has no map positions: base strength is not fitted; re-export with export_attacks.sql)')
+
+# The player behind each account (player_accounts.person_id; an unlinked account is its own player).
+# The newcomer discount counts a PLAYER's attacks, across all their accounts (see newcomer_offset).
+if 'person' in att.columns:
+    att['player'] = att.person.where(att.person.notna() & (att.person != ''), att.attacker_tag)
+else:
+    att['player'] = att.attacker_tag
+    print('(attacks.csv has no person column: the newcomer discount counts per account; re-export with export_attacks.sql)')
 
 att['mod'] = att.apply(modifier, axis=1)
 tiers = [tier_at(r) for r in att.itertuples()]
@@ -240,6 +262,10 @@ def design(d, league=True, heroes=False):
         'th_18': th >= 18, 'th_19': th >= 19,
         'low_th_up2p': (th <= 14) & (up >= 2),
         'cwl': d.kind.values == 'cwl', 'cleanup': d.label.values == 'cleanup', 'second': d.nth.values >= 1,
+        # Base strength (see the inputs above). Held out over five two-week periods on the 2026-11-27
+        # data, the windowed log loss went 0.3941 -> 0.3882 (better in 4 of 5); either term alone gave
+        # about two thirds of that. A hit-up cost specific to CWL was tried on top and added nothing.
+        'base_rank': d.base_rank.values, 'map_gap': d.map_gap.values,
     }
     if league:
         lp = d.lp.values
@@ -336,7 +362,11 @@ df['lp'] = carry_lp(df)
 
 
 def newcomer_offset(n, newcomer):
-    """The newcomer penalty after n attacks: -size * exp(-n / fade) (mirrors newcomerOffset in attackModel.ts)."""
+    """The newcomer penalty after n attacks BY THE PLAYER, all linked accounts together:
+    -size * exp(-n / fade) (mirrors newcomerOffset in attackModel.ts). A known player's new or
+    seldom-used alt is not a newcomer: on the 2026-11-27 data, accounts with under 8 attacks in the
+    window whose player had 15+ on other accounts tripled 83% against 73% predicted with a per-account
+    count (n 65), while a player new to our wars tripled 75% against 82% without the discount."""
     size, fade = newcomer
     return -size * math.exp(-n / fade) if size else 0.0
 
@@ -344,36 +374,39 @@ def newcomer_offset(n, newcomer):
 def filter_step(state, i, d_cols, base_z, hp, newcomer):
     """One attack through the rating filter (mirrors stepRating in attackModel.ts)."""
     v0, q30, bump, w_reg = hp
-    tag, t, th, kind, yy = (c[i] for c in d_cols)
+    tag, t, th, kind, yy, player = (c[i] for c in d_cols)
     m, v, n, lt, lth = state.get(tag, (0.0, v0, 0, None, None))
+    known = state.get(('player', player), 0)  # attacks by this player so far, on any account
     if lt is not None:
         v = min(v0, v + q30 * (t - lt) / (30 * 86400))
         if th != lth:
             v = min(v0, v + bump)
-    z = base_z[i] + m + newcomer_offset(n, newcomer)
+    z = base_z[i] + m + newcomer_offset(known, newcomer)
     pred = sig(z / math.sqrt(1 + math.pi * v / 8))
     p0 = sig(z)
     w = 1.0 if kind == 'cwl' else w_reg
     v_new = 1 / (1 / v + w * p0 * (1 - p0))
     state[tag] = (m + v_new * w * (yy - p0), v_new, n + 1, t, th)
+    state[('player', player)] = known + 1
     return pred
 
 
 def run_filter(d, base_z, v0, q30, bump, w_reg, newcomer=(0.0, 1.0)):
     """Online rating per account over the whole history. Returns predictions made before each
     attack's result, and the final mean/variance per account."""
-    cols = (d.attacker_tag.values, d.t.values, d.attacker_th.values, d.kind.values, d.y.values)
+    cols = (d.attacker_tag.values, d.t.values, d.attacker_th.values, d.kind.values, d.y.values, d.player.values)
     state, preds = {}, np.empty(len(d))
     for i in range(len(d)):
         preds[i] = filter_step(state, i, cols, base_z, (v0, q30, bump, w_reg), newcomer)
-    return preds, {a: s[0] for a, s in state.items()}, {a: s[1] for a, s in state.items()}
+    accounts = {a: s for a, s in state.items() if not isinstance(a, tuple)}
+    return preds, {a: s[0] for a, s in accounts.items()}, {a: s[1] for a, s in accounts.items()}
 
 
 def run_windowed(base_z, start, end, hp, newcomer, window_days):
     """Predictions for [start, end) as the APP makes them: each day the rating is rebuilt from the
     attacks of the window before it (ratingLoad.ts recomputes on every load), then keeps learning
     through the day."""
-    cols = (df.attacker_tag.values, df.t.values, df.attacker_th.values, df.kind.values, y)
+    cols = (df.attacker_tag.values, df.t.values, df.attacker_th.values, df.kind.values, y, df.player.values)
     T = df.t.values
     preds = np.full(len(df), np.nan)
     for day0 in sorted({start + int((t - start) // 86400) * 86400 for t in T[(T >= start) & (T < end)]}):
@@ -496,7 +529,7 @@ def _setting(flag):
 # and `--newcomer=size,fade`. The 2026-11-27 refit ships --rating=0.4,0,0.3,1 --newcomer=0.6,4: the dev
 # grid's pick (0.6, 0.05, 0, 1) was no better held out, while a 60-day-window grid over prior × regular-war
 # weight preferred w_reg 1 at every prior and prior 0.4 on both periods (dev 0.4139 → 0.4117, test
-# 0.4363 → 0.4339 vs 0.2 / 0.5). The reliability part and the export then use exactly these.
+# 0.4363 → 0.4339 vs 0.2 / 0.5). The newcomer tuning and the export then use exactly these.
 HP_APP = _setting('--rating') or chosen['base + league']
 Xw, _ = design(df, league=True)
 z_dev = Xw @ fit(Xw[df.t.values < DEV_START], y[df.t.values < DEV_START], pd.factorize(df.attacker_tag[df.t.values < DEV_START])[0])
@@ -515,76 +548,36 @@ print(f'  dev  log loss: no penalty {dev_scores[(0.0, 1.0)]:.4f}, with {dev_scor
 print(f'  test log loss: no penalty {metrics(p_none, test_mask)["logloss"]:.4f}, with {metrics(p_new, test_mask)["logloss"]:.4f}')
 print('  penalty by attacks so far: ' + ', '.join(f'{n}: {newcomer_offset(n, NEWCOMER):+.2f}' for n in [0, 3, 5, 10, 20]))
 
-# ------------------------------------------------------------------ reliability: will the attack be made at all?
-# Everything above scores attacks that were MADE. A planned slot can also be missed, and an account with
-# few attacks with us misses more (a newcomer's first war: 22.6% of attacks missed vs ~11%). So a second,
-# slower discount is tuned on WAR SLOTS — every attack made plus every missed attack (misses.csv, from
-# export_misses.sql) scored as no triple. The rating still learns from attacks made only, with the
-# attack part above; the reliability part only enters what a slot is expected to yield (the planner, the
-# Strength score). Same tie rule: the slowest fade within NEWCOMER_TOLERANCE of the best dev score.
-RELIABILITY = (0.0, 1.0)
+# ------------------------------------------------------------------ reliability check: is a planned attack made at all?
+# Everything above scores attacks that were MADE. A planned slot can also be missed, so the miss rate is
+# reported here, by how many attacks the account has in the rating window. NO discount is fitted from it.
+# One was (-1.0 * exp(-n / 45) on the logit, retired 2026-12-03): it had been tuned on every unused
+# attack, and 680 of those 741 were unused attacks in regular wars that had already ended 100%. On real
+# misses (misses.csv from export_misses.sql, which leaves those wars out) it scored worse than no
+# discount at all (CWL slot log loss 0.488 -> 0.514), and a flat rate or the account's own miss record
+# did no better than nothing: real misses are rare (about 2% of CWL slots) and too few to learn from.
+# Accounts with under six attacks in the window miss a little more, and the newcomer discount already
+# marks those down. Re-test when a season shows otherwise.
 try:
     ms = pd.read_csv(f'{DIR}/misses.csv')
 except FileNotFoundError:
     ms = None
-    print('\n(no misses.csv — reliability part not tuned; see README)')
+    print('\n(no misses.csv — reliability check skipped; see README)')
 if ms is not None:
-    excluded_wars = set(att[~att['mod'].isin(['none', 'cwl'])].round_id)
-    ms = ms[~ms.round_id.isin(excluded_wars) & ms.player_tag.isin(set(df.attacker_tag))].copy()
     ms['t'] = pd.to_datetime(ms.end_time, utc=True).map(lambda x: x.timestamp())
-    miss_rows = []
-    for r in ms.itertuples():
-        tier, imputed = tier_at(pd.Series({'attacker_league_tier_id': np.nan, 'attacker_tag': r.player_tag, 't': r.t}))
-        if np.isnan(tier) or tier <= 0:
-            continue
-        lth = first_in_window.get(r.player_tag, r.th_level) if imputed else r.th_level
-        miss_rows += [{'attacker_tag': r.player_tag, 't': r.t, 'attacker_th': r.th_level, 'kind': r.kind, 'up': 0, 'label': 'fresh', 'nth': 0,
-                       'tier': tier, 'imputed': imputed, 'league_th': lth, 'lp': league_strength(lth, tier, r.t), 'hero': np.nan, 'y': 0.0, 'miss': True}] * int(r.missed)
-    slots = pd.concat([df.assign(miss=False), pd.DataFrame(miss_rows)], ignore_index=True).sort_values('t', kind='stable').reset_index(drop=True)
-    slots.loc[slots.miss, 'lp'] = carry_lp(slots[slots.miss])
-    sY, sT, sTAG, sTH, sKIND, sMISS = (slots[c].values for c in ['y', 't', 'attacker_tag', 'attacker_th', 'kind', 'miss'])
-    v0_, _, bump_, w_reg_ = HP_APP
-
-    def slot_run(z, start, end, rel):
-        preds = np.full(len(slots), np.nan)
-        def step(state, i, learn):
-            a = sTAG[i]
-            m, v, n, lth = state.get(a, (0.0, v0_, 0, None))
-            if lth is not None and sTH[i] != lth:
-                v = min(v0_, v + bump_)
-            za = z[i] + m + newcomer_offset(n, NEWCOMER)
-            pred = sig((za + newcomer_offset(n, rel)) / math.sqrt(1 + math.pi * v / 8))
-            if learn:
-                p0 = sig(za)
-                w = 1.0 if sKIND[i] == 'cwl' else w_reg_
-                vn = 1 / (1 / v + w * p0 * (1 - p0))
-                state[a] = (m + vn * w * (sY[i] - p0), vn, n + 1, sTH[i])
-            return pred
-        for day0 in sorted({start + int((t - start) // 86400) * 86400 for t in sT[(sT >= start) & (sT < end)]}):
-            state = {}
-            for i in np.where((sT >= day0 - RATING_WINDOW_DAYS * 86400) & (sT < day0) & ~sMISS)[0]:
-                step(state, i, True)
-            for i in np.where((sT >= day0) & (sT < min(day0 + 86400, end)))[0]:
-                preds[i] = step(state, i, not sMISS[i])
-        return preds
-
-    def slot_ll(p, m):
-        q = np.clip(p[m], 0.005, 0.995)
-        return -np.mean(sY[m] * np.log(q) + (1 - sY[m]) * np.log(1 - q))
-
-    Xs, _ = design(slots, league=True)
-    zs = {k: Xs @ fit(Xs[(sT < k) & ~sMISS], sY[(sT < k) & ~sMISS], pd.factorize(slots.attacker_tag[(sT < k) & ~sMISS])[0]) for k in (DEV_START, TEST_START)}
-    s_dev, s_test = (sT >= DEV_START) & (sT < TEST_START), sT >= TEST_START
-    RELIABILITY_GRID = list(itertools.product([0.2, 0.4, 0.6, 0.8, 1.0], [10, 20, 30, 45, 60, 90]))
-    rel_scores = {nc: slot_ll(slot_run(zs[DEV_START], DEV_START, TEST_START, nc), s_dev) for nc in [(0.0, 1.0)] + RELIABILITY_GRID}
-    rel_best = min(rel_scores.values())
-    RELIABILITY = max((nc for nc in RELIABILITY_GRID if rel_scores[nc] <= rel_best + NEWCOMER_TOLERANCE), key=lambda nc: (nc[1], -rel_scores[nc]))
-    t_none = slot_ll(slot_run(zs[TEST_START], TEST_START, float('inf'), (0.0, 1.0)), s_test)
-    t_rel = slot_ll(slot_run(zs[TEST_START], TEST_START, float('inf'), RELIABILITY), s_test)
-    print(f'\n== reliability part (war slots: {(~sMISS).sum()} attacks + {sMISS.sum()} misses): size {RELIABILITY[0]} fading over {RELIABILITY[1]} attacks')
-    print(f'  dev  slot log loss: attack part only {rel_scores[(0.0, 1.0)]:.4f}, + reliability {rel_scores[RELIABILITY]:.4f}')
-    print(f'  test slot log loss: attack part only {t_none:.4f}, + reliability {t_rel:.4f}')
-    print('  combined discount by attacks in the window: ' + ', '.join(f'{n}: {newcomer_offset(n, NEWCOMER) + newcomer_offset(n, RELIABILITY):+.2f}' for n in [0, 3, 6, 10, 20, 30, 45, 60]))
+    made = att[att.kind == 'cwl'][['attacker_tag', 't']].rename(columns={'attacker_tag': 'tag'}).assign(missed=0)
+    cwl_slots = pd.concat([made, ms[ms.kind == 'cwl'][['player_tag', 't']].rename(columns={'player_tag': 'tag'}).assign(missed=1)], ignore_index=True)
+    usable = {tag: np.sort(g.t.values) for tag, g in df.groupby('attacker_tag')}
+    empty = np.array([])
+    # Only slots with a full rating window behind them: earlier ones read as "few attacks" for everybody.
+    cwl_slots = cwl_slots[cwl_slots.t >= att.t.min() + RATING_WINDOW_DAYS * 86400].reset_index(drop=True)
+    cwl_slots['n'] = [int(np.searchsorted(usable.get(r.tag, empty), r.t) - np.searchsorted(usable.get(r.tag, empty), r.t - RATING_WINDOW_DAYS * 86400))
+                      for r in cwl_slots.itertuples()]
+    print(f'\n== reliability check: {int(cwl_slots.missed.sum())} of {len(cwl_slots)} CWL slots missed ({cwl_slots.missed.mean():.1%}); '
+          f'{int(ms[ms.kind == "regular"].missed.sum())} attacks missed in regular wars that did not end 100%')
+    print('  CWL miss rate by attacks in the rating window: ' + ', '.join(
+        f'{lo}–{hi if hi < 999 else "…"}: {cwl_slots.missed[(cwl_slots.n >= lo) & (cwl_slots.n <= hi)].mean():.1%} (n {int(((cwl_slots.n >= lo) & (cwl_slots.n <= hi)).sum())})'
+        for lo, hi in [(0, 5), (6, 19), (20, 39), (40, 999)]))
 
 if EXPORT:
     HP = HP_APP  # the shipped settings (--rating), else the dev-tuned ones
@@ -598,9 +591,10 @@ if EXPORT:
     last = df.groupby('attacker_tag').agg(lp=('lp', 'last'), t=('t', 'last'))
     unknown = round(float(last[last.t >= df.t.max() - 42 * 86400].lp.median()), 3)
 
-    def fixture(ath, dth, tier, cwl, cleanup=False, second=False, imputed=False):
+    def fixture(ath, dth, tier, cwl, cleanup=False, second=False, imputed=False, base_rank=0.0, map_gap=0.0):
         d = pd.DataFrame([{'up': dth - ath, 'attacker_th': ath, 'kind': 'cwl' if cwl else 'regular', 'label': 'cleanup' if cleanup else 'fresh',
-                           'nth': int(second), 'lp': league_strength(ath, tier), 'imputed': imputed, 'league_th': ath}])
+                           'nth': int(second), 'lp': league_strength(ath, tier), 'imputed': imputed, 'league_th': ath,
+                           'base_rank': base_rank, 'map_gap': map_gap}])
         return round(float((design(d)[0] @ beta)[0]), 4)
 
     print(f'\n== export: fitted on {len(df)} attacks, {day(df.t.min())} – {day(df.t.max())}; paste into src/lib/cwl/attackModel.ts')
@@ -622,17 +616,25 @@ if EXPORT:
   leagueOnHitUp: {c['league_x_up']},
   leagueImputed: {c['league_x_imputed']},
   imputed: {c['imputed']},
+  baseRank: {c['base_rank']},
+  mapGap: {c['map_gap']},
 }} as const;
 RATING = {{ priorVariance: {HP[0]}, driftPer30Days: {HP[1]}, thUpgradeVariance: {HP[2]}, regularWarWeight: {HP[3]}, newcomerPenalty: {NEWCOMER[0]}, newcomerFadeAttacks: {NEWCOMER[1]} }}
-RELIABILITY = {{ penalty: {RELIABILITY[0]}, fadeAttacks: {RELIABILITY[1]} }}
 FAIL_STARS = {{ upToTwo: {fail(fails.up <= 2)}, threeOrMore: {fail(fails.up >= 3)} }}
 UNKNOWN_LEAGUE_STRENGTH = {unknown}""")
     print('\nparity fixtures for attackModel.test.ts (baseLogit):')
-    for args in [(17, 17, 32, True), (15, 17, 29, True), (18, 17, 34, True), (12, 15, 20, False, True, True), (16, 17, 31, False, False, False, True), (10, 14, 12, True), (19, 19, 34, True), (19, 18, 35, False)]:
+    for args in [(17, 17, 32, True), (15, 17, 29, True), (18, 17, 34, True), (12, 15, 20, False, True, True), (16, 17, 31, False, False, False, True), (10, 14, 12, True), (19, 19, 34, True), (19, 18, 35, False),
+                 (18, 18, 33, True, False, False, False, 0.45, 0.0), (17, 18, 32, False, False, True, False, -0.3, 0.25)]:
         print(f'  {args} → {fixture(*args)}')
 
     # the rating filter on a fixed synthetic history (base logits given), for stepRating parity
-    hist = pd.DataFrame({'attacker_tag': ['#X'] * 5, 't': [0.0, 86400.0, 5 * 86400.0, 6 * 86400.0, 40 * 86400.0],
+    hist = pd.DataFrame({'attacker_tag': ['#X'] * 5, 't': [0.0, 86400.0, 5 * 86400.0, 6 * 86400.0, 40 * 86400.0], 'player': ['p'] * 5,
                          'attacker_th': [16, 16, 16, 17, 17], 'kind': ['regular', 'regular', 'cwl', 'cwl', 'cwl'], 'y': [1.0, 0.0, 1.0, 1.0, 0.0]})
     preds, mu, var = run_filter(hist, np.array([1.2, 0.4, 1.8, 0.9, 1.5]), *HP, newcomer=NEWCOMER)
     print(f'parity fixture (stepRating): predicted {[float(p) for p in preds]}, mean {mu["#X"]}, variance {var["#X"]}')
+    # the same history with the player's ALT attacking in between: the alt's attacks count towards #X's newcomer discount
+    alt = pd.DataFrame({'attacker_tag': ['#Y'] * 3, 't': [3600.0, 2 * 86400.0, 3 * 86400.0], 'player': ['p'] * 3,
+                        'attacker_th': [15, 15, 15], 'kind': ['regular', 'cwl', 'cwl'], 'y': [1.0, 1.0, 0.0]})
+    both = pd.concat([hist.assign(z=[1.2, 0.4, 1.8, 0.9, 1.5]), alt.assign(z=[0.7, 1.1, 0.2])]).sort_values('t', kind='stable').reset_index(drop=True)
+    preds, mu, var = run_filter(both, both.z.values, *HP, newcomer=NEWCOMER)
+    print(f'parity fixture (rateAccounts, two accounts of one player): mean #X {mu["#X"]}, variance #X {var["#X"]}, mean #Y {mu["#Y"]}, variance #Y {var["#Y"]}')

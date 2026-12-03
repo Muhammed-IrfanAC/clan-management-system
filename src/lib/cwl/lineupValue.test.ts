@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { averageMix, bestLineup, lineupOf, mirrorStars, opponentScenarios, upgradeMix, upgradeShares, type ValuedAccount } from './lineupValue';
+import { averageMix, bestLineup, lineupOf, mirrorStars, opponentScenarios, starsAgainst, upgradeMix, upgradeShares, type StarsByTh, type ValuedAccount } from './lineupValue';
 
-const acc = (tag: string, thLevel: number, rank: number | null, stars: Record<number, number> | null): ValuedAccount => ({ playerTag: tag, name: tag, thLevel, rank, stars });
+const acc = (tag: string, thLevel: number, rank: number | null, stars: StarsByTh | null): ValuedAccount => ({ playerTag: tag, name: tag, thLevel, rank, stars });
 
 describe('opponent scenarios', () => {
   it('averages the TH mix over the wars, ignoring empty ones', () => {
@@ -39,6 +39,25 @@ describe('lineup value', () => {
     const r = mirrorStars([b, a], [19, 18]);
     expect(r.bySlot).toEqual([2.5, 2.7]);
     expect(r.total).toBeCloseTo(5.2);
+  });
+
+  it('reads a base’s worth between the weakest, a mid and the strongest base of its TH', () => {
+    const a = acc('a', 19, 1, { 19: [2.8, 2.5, 2.0], 18: 2.9 });
+    expect(starsAgainst(a, 19)).toBe(2.5);
+    expect(starsAgainst(a, 19, 0.5)).toBe(2.0);
+    expect(starsAgainst(a, 19, 0.25)).toBeCloseTo(2.25);
+    expect(starsAgainst(a, 19, -0.25)).toBeCloseTo(2.65);
+    expect(starsAgainst(a, 19, 2)).toBe(2.0); // clamped
+    expect(starsAgainst(a, 18, 0.5)).toBe(2.9); // one number: the same against every base of that TH
+    expect(starsAgainst(a, 17, -0.5)).toBe(2.9); // nearest known TH
+  });
+
+  it('meets the top of a TH block with our first account and its bottom with a later one', () => {
+    const stars: StarsByTh = { 19: [2.8, 2.5, 2.0] };
+    const r = mirrorStars([acc('a', 19, 1, stars), acc('b', 19, 2, stars)], [19, 19]);
+    // Two TH19 bases: base ranks +0.25 and −0.25.
+    expect(r.bySlot[0]).toBeCloseTo(2.25);
+    expect(r.bySlot[1]).toBeCloseTo(2.65);
   });
 
   it('takes whoever adds the most stars, whatever their TH, and only falls back to unvalued accounts', () => {

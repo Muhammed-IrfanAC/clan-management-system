@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { Search } from 'lucide-react';
 import { useStrengthStore } from '@/lib/stores/strengthStore';
+import { ratingsAsOfText } from '@/lib/cwl/ratingDay';
 import TierLegend from '@/components/strength/TierLegend';
 import StrengthTable from '@/components/strength/StrengthTable';
 
@@ -16,6 +17,7 @@ export default function StrengthPage() {
   const search = useStrengthStore((s) => s.search);
   const setSearch = useStrengthStore((s) => s.setSearch);
   const fetchAll = useStrengthStore((s) => s.fetchAll);
+  const ratingsAsOf = useStrengthStore((s) => s.ratingsAsOf);
 
   useEffect(() => {
     fetchAll();
@@ -27,7 +29,7 @@ export default function StrengthPage() {
         <div>
           <h1 style={{ fontSize: '2rem', marginBottom: 'var(--space-xs)' }}>Strength</h1>
           <p className="text-muted" style={{ maxWidth: 760 }}>
-            Every account in the family, ranked by how well it attacks for its town hall: its Ranked league, adjusted by its war record with us.
+            Every account in the family, ranked by how well it attacks for its town hall: its Ranked league, adjusted by its war record with us. {ratingsAsOfText(ratingsAsOf)}
           </p>
         </div>
         <div className="header-actions">
