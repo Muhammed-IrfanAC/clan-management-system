@@ -128,6 +128,14 @@ def tier_at(r):
 # the map the base sits, as a share of the map (0 in a mirror hit). Both from export_attacks.sql's
 # position columns (attackModel.ts `warPositions` computes the same in the app).
 if 'def_slot' in att.columns:
+    # A base below a lower TH on the map plays as that TH (attackModel.ts `playedAsThs`): the game orders the
+    # map by war weight, so a TH19 under a TH18 is a rushed base. Read as a plain TH19, such bases were
+    # tripled 87% against 76% predicted (rolling held-out, 2026-12-06 local data, n 404); read as the lower
+    # TH, 84%, and the windowed rating scored better in 4 of 5 two-week periods (0.3844 -> 0.3761).
+    if 'def_eff_th' in att.columns:
+        att['defender_th'] = np.fmin(att.defender_th, att.def_eff_th)
+    else:
+        print('(attacks.csv has no def_eff_th: bases are read at their own TH; re-export with export_attacks.sql)')
     att['base_rank'] = (0.5 - (att.def_in_th - 0.5) / att.def_n_th).fillna(0.0)
     att['map_gap'] = (att.att_slot / att.att_n - att.def_slot / att.def_n).fillna(0.0)
 else:

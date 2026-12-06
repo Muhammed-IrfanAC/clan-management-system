@@ -84,7 +84,7 @@ function toRosterAccount(tag: string, account: AccountEmbed | null, personName: 
   };
 }
 
-type PositionRow = { round_id: string; player_tag: string; map_position: number | null };
+type PositionRow = { round_id: string; player_tag: string; map_position: number | null; th_level: number | null; round: { start_time: string | null } | null };
 
 /** Every row of a paged read, PAGE at a time. */
 async function readAll(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }>): Promise<PositionRow[]> {
@@ -100,7 +100,7 @@ async function readAll(page: (from: number, to: number) => PromiseLike<{ data: u
 
 /**
  * The map positions these accounts were given in recent wars — CWL and regular, any family clan —
- * grouped into one lineup per war. Only pairs within the roster matter for ordering it, so only the
+ * with each one's TH in that war, grouped into one lineup per war. Only pairs within the roster matter for ordering it, so only the
  * roster's own rows are read. See warOrder.ts for why positions, not profile data.
  */
 async function loadLineupHistory(tags: string[]): Promise<ObservedLineup[]> {
@@ -110,7 +110,7 @@ async function loadLineupHistory(tags: string[]): Promise<ObservedLineup[]> {
     readAll((from, to) =>
       supabase
         .from('cwl_war_members')
-        .select('round_id, player_tag, map_position, round:cwl_rounds!inner(start_time)')
+        .select('round_id, player_tag, map_position, th_level, round:cwl_rounds!inner(start_time)')
         .in('player_tag', tags)
         .gte('round.start_time', since)
         .order('id')
@@ -119,7 +119,7 @@ async function loadLineupHistory(tags: string[]): Promise<ObservedLineup[]> {
     readAll((from, to) =>
       supabase
         .from('war_members')
-        .select('round_id, player_tag, map_position, round:war_rounds!inner(start_time)')
+        .select('round_id, player_tag, map_position, th_level, round:war_rounds!inner(start_time)')
         .in('player_tag', tags)
         .gte('round.start_time', since)
         .order('id')
@@ -131,8 +131,8 @@ async function loadLineupHistory(tags: string[]): Promise<ObservedLineup[]> {
     for (const r of rows) {
       if (r.map_position == null) continue;
       const key = `${kind}:${r.round_id}`;
-      const lineup = byWar.get(key) ?? { members: [] };
-      lineup.members.push({ tag: r.player_tag, pos: r.map_position });
+      const lineup = byWar.get(key) ?? { members: [], at: r.round?.start_time ? Date.parse(r.round.start_time) : null };
+      lineup.members.push({ tag: r.player_tag, pos: r.map_position, th: r.th_level });
       byWar.set(key, lineup);
     }
   }

@@ -26,6 +26,8 @@ only when it is older than THAT account's first known week.
 
 ```bash
 # 1. restore a prod dump into a scratch database in the local Supabase container
+#    (or skip this and export from the local dev database, `-d postgres`, if it has been synced
+#    alongside prod: the 2026-12-06 fit did, after checking its wars matched the last prod snapshot)
 docker exec supabase_db_clan-management psql -U postgres -c "CREATE DATABASE prod_snapshot_<date>"
 #    custom-format dump (.dump):
 docker exec -i supabase_db_clan-management pg_restore -U postgres -d prod_snapshot_<date> --no-owner --no-privileges < data/prod-dumps/<dump>.dump

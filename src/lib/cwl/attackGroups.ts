@@ -31,7 +31,7 @@
  * it. Pure: no I/O, unit-tested beside it.
  */
 import {
-  baseRanks,
+  mapBases,
   expectedStars,
   tripleChance,
   UNRATED,
@@ -169,16 +169,17 @@ export function formAttackGroups(
   const m = enemyLineup.length;
   if (n === 0 || m < n || size < 1) return null;
 
-  const ranks = baseRanks(enemyLineup);
+  // The model reads each base as the TH it plays as (attackModel `playedAsThs`); `enemyThs` below stay real.
+  const bases = mapBases(enemyLineup);
   const blocks = Math.ceil(m / size);
   const blockOf = (k: number) => Math.floor(k / size);
   const ctx = (a: GroupAttacker, i: number, k: number): AttackContext => ({
     attackerTh: a.thLevel,
-    defenderTh: enemyLineup[k],
+    defenderTh: bases[k].th,
     leagueTier: a.untracked ? null : a.leagueTier,
     cwl: true,
     leagueStrength: a.leagueCarry?.strength,
-    baseRank: ranks[k],
+    baseRank: bases[k].baseRank,
     // The attacker's place on the map minus the base's, as shares of the map (attackModel `mapGap`).
     mapGap: (i + 1) / n - (k + 1) / m,
   });

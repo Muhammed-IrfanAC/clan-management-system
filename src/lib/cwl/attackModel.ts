@@ -39,21 +39,22 @@ import { lastEndedWeek, RANKED_WEEK_SECONDS } from '@/lib/warStats/rankedWeek';
  * the sync recomputes the days of the Strength history that an older model computed, so the history
  * is drawn on one model. Change it with every refit.
  */
-export const RATING_MODEL = '2026-12-06-ranked';
+export const RATING_MODEL = '2026-12-06-played-as';
 
 /** The highest TH the model knows (its own ClashSpot counts and TH coefficient); higher is read as this. */
 export const MAX_TH = 19;
 
 /** Logit coefficients. Reference case: a same-TH, fresh, first attack by a TH17 in a regular war, on a mid base of its TH. */
-// Fitted on 8,105 attacks, 2026-07-15 – 2026-12-06 (LOCAL data of 2026-12-06 — refit on a prod dump before
-// merging), leagues read on ClashSpot's counts of 2026-12-03 and on the kept Ranked weeks (ranked_league_weeks).
+// Fitted on 8,105 attacks, 2026-07-15 – 2026-12-06, from a local database synced alongside prod (identical
+// wars up to the 2026-11-27 prod snapshot, at least as many Ranked attacks), leagues read on ClashSpot's
+// counts of 2026-12-03 and on the kept Ranked weeks (ranked_league_weeks).
 export const COEFFICIENTS = {
-  intercept: 1.505,
-  upDown: 1.6999,
-  up1: -0.9212,
-  up2: -1.7774,
-  up3: -2.4642,
-  up4Plus: -3.6721,
+  intercept: 1.3573,
+  upDown: 1.8626,
+  up1: -1.0795,
+  up2: -2.0374,
+  up3: -2.9923,
+  up4Plus: -3.9971,
   /**
    * TH relative to TH17; TH ≤11 share one group. TH19 (released 2026-11-16) is fitted as an offset on
    * top of TH18, so with few TH19 wars it stays near TH18: a fresh TH19 mirror is markedly harder (new
@@ -61,13 +62,13 @@ export const COEFFICIENTS = {
    * TH19 log loss 0.68 → 0.60; read as a TH18, a TH19 was predicted at 84% against 68% actual. Still
    * fitted on 138 TH19 attacks from the release's first 11 days: refit once a CWL has been played on it.
    */
-  th: { 11: 0.3039, 12: 0.2183, 13: 0.5386, 14: 0.8352, 15: 0.5029, 16: 0.5563, 17: 0, 18: -0.5815, 19: -1.2251 } as Record<number, number>,
+  th: { 11: 0.4659, 12: 0.3944, 13: 0.6332, 14: 0.9492, 15: 0.6013, 16: 0.5555, 17: 0, 18: -0.6443, 19: -1.4202 } as Record<number, number>,
   /** Extra drop for TH14 and below hitting two or more levels up (mini-clan reaches). */
-  lowThUp2Plus: -1.0024,
-  cwl: -0.3753,
-  cleanup: -0.5428,
-  secondAttack: 0.0394,
-  league: 0.3885,
+  lowThUp2Plus: -1.1573,
+  cwl: -0.2153,
+  cleanup: -0.4609,
+  secondAttack: 0.0417,
+  league: 0.4392,
   /**
    * The league correction of TH18 and up. Their leagues are squeezed between a high floor (defences
    * carry them up) and the Legend I ceiling, so the spread weight undersells them. Smaller than in the
@@ -75,20 +76,22 @@ export const COEFFICIENTS = {
    * percentile now carries itself. TH19 shares it — its own correction was not identifiable on 138 TH19
    * attacks (it drove TH19's league weight to ≤ 0); re-test with `model.py --th19-league`.
    */
-  leagueTh18: 0.1808,
-  leagueOnHitUp: -0.0575,
-  leagueImputed: -0.1105,
-  imputed: 0.1172,
+  leagueTh18: 0.1608,
+  leagueOnHitUp: -0.1161,
+  leagueImputed: -0.1106,
+  imputed: 0.0972,
   /**
    * Base strength. `baseRank`: per unit of the base's place among the opponent's bases of its TH (+0.5 the
-   * strongest, −0.5 the weakest), so the top base of a TH block is about 1.2 logits harder than its
-   * bottom one — more than one TH level of hit-up. Fresh same-TH hits tripled 91% on the weakest quarter
+   * strongest, −0.5 the weakest), so the top base of a TH block is about 1.0 logit harder than its
+   * bottom one — about one TH level of hit-up. Bases are grouped by the TH they PLAY AS (`playedAsThs`).
+   * Before that grouping, rushed bases sat at the bottom of their own TH block and made `mapGap` look
+   * large (−0.45); with it, `mapGap` is small (−0.09). Fresh same-TH hits tripled 91% on the weakest quarter
    * of a block and 82% on the strongest. `mapGap`: per unit of map the base sits ABOVE the attacker's own
    * place (0 in a mirror hit). Without them, whoever takes the enemy's best bases is rated as if they had
    * hit average ones. Held out over five two-week periods: log loss 0.3941 → 0.3882, better in 4 of 5.
    */
-  baseRank: -1.2374,
-  mapGap: -0.454,
+  baseRank: -1.0266,
+  mapGap: -0.0909,
 } as const;
 
 /**
@@ -118,7 +121,7 @@ export const RATING = {
 } as const;
 
 /** Expected stars of a non-triple. */
-export const FAIL_STARS = { upToTwo: 1.744, threeOrMore: 1.34 } as const;
+export const FAIL_STARS = { upToTwo: 1.743, threeOrMore: 1.334 } as const;
 
 /** League strength used when an account's league is not known: a typical family account's. */
 export const UNKNOWN_LEAGUE_STRENGTH = 1.643;
@@ -143,10 +146,10 @@ export const UNKNOWN_LEAGUE_STRENGTH = 1.643;
  */
 export const RANKED = {
   weight: 0.35,
-  levels: [[1, 28, -1.0376], [29, 29, -1.0403], [30, 30, -0.269], [31, 31, -0.8558], [32, 32, -0.7389], [33, 33, -0.5618], [34, 34, -1.9785], [35, 35, -3.0549], [36, 36, -3.0549]] as readonly (readonly [number, number, number])[],
-  hitDown: -0.3787,
-  up1: -0.0507,
-  up2Plus: 0.0531,
+  levels: [[1, 28, -1.0041], [29, 29, -0.9544], [30, 30, -0.1693], [31, 31, -0.7495], [32, 32, -0.6053], [33, 33, -0.4191], [34, 34, -1.7896], [35, 35, -2.8526], [36, 36, -2.8526]] as readonly (readonly [number, number, number])[],
+  hitDown: -0.4821,
+  up1: 0.1779,
+  up2Plus: 0.4293,
 } as const;
 
 
@@ -347,10 +350,34 @@ export function baseRanks(ths: readonly number[]): number[] {
   });
 }
 
+/**
+ * The TH each base of a lineup plays as, given its THs in map order (index 0 = #1): its own, or the
+ * lowest TH above it on the map when that is lower. The game orders the map by war weight, so a TH19
+ * placed below a TH18 weighs less than that TH18: a rushed base, as easy as a TH18 there. Read as a
+ * plain TH19 (only its place among the TH19s counted) the model expected 76% triples on such bases,
+ * held out, where players tripled 87%; read as the lower TH it expects 84%, and the windowed rating
+ * scored better in 4 of 5 two-week periods (2026-12-06 local data, 0.3844 → 0.3761).
+ */
+export function playedAsThs(ths: readonly number[]): number[] {
+  let lowest = Infinity;
+  return ths.map((th) => (lowest = Math.min(lowest, th)));
+}
+
+/**
+ * Each base of a lineup as the model reads it, given its THs in map order: the TH it plays as
+ * (`playedAsThs`) and its `baseRank` among the bases playing as that TH. The real TH stays the
+ * caller's to show; only the model reads these.
+ */
+export function mapBases(ths: readonly number[]): { th: number; baseRank: number }[] {
+  const as = playedAsThs(ths);
+  const ranks = baseRanks(as);
+  return as.map((th, i) => ({ th, baseRank: ranks[i] }));
+}
+
 /** Where the bases and the attackers of one war sat on the map (`warPositions`). */
 export interface WarPositions {
-  /** Per opponent base: its `baseRank`, and its place on the map as a share (slot / lineup size). */
-  defenders: ReadonlyMap<string, { baseRank: number; share: number }>;
+  /** Per opponent base: the TH it plays as (`playedAsThs`), its `baseRank`, and its place on the map as a share (slot / lineup size). */
+  defenders: ReadonlyMap<string, { th: number; baseRank: number; share: number }>;
   /** Per account of ours: its place on the map as a share. */
   attackers: ReadonlyMap<string, number>;
 }
@@ -364,10 +391,10 @@ export function warPositions(
   members: readonly { tag: string; pos: number | null }[],
 ): WarPositions {
   const bases = [...opponents].sort((a, b) => a.pos - b.pos);
-  const ranks = baseRanks(bases.map((b) => b.th));
+  const read = mapBases(bases.map((b) => b.th));
   const ours = members.filter((m): m is { tag: string; pos: number } => m.pos != null).sort((a, b) => a.pos - b.pos);
   return {
-    defenders: new Map(bases.map((b, i) => [b.tag, { baseRank: ranks[i], share: (i + 1) / bases.length }] as const)),
+    defenders: new Map(bases.map((b, i) => [b.tag, { ...read[i], share: (i + 1) / bases.length }] as const)),
     attackers: new Map(ours.map((m, i) => [m.tag, (i + 1) / ours.length] as const)),
   };
 }
@@ -582,7 +609,8 @@ export function ratedHistory(params: {
           at,
           tripled: a.stars === 3,
           attackerTh: a.attacker_th,
-          defenderTh: a.defender_th,
+          // A base below a lower TH on the map plays as that TH (`playedAsThs`).
+          defenderTh: base ? Math.min(a.defender_th, base.th) : a.defender_th,
           leagueTier: tier,
           leagueImputed: imputed,
           leagueStrength: carriedStanding(leagueTh, tier, weeks, at).strength,

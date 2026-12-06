@@ -5,8 +5,9 @@
 -- Columns added by migration 048 are read through to_jsonb so older dumps (without them) still work.
 --
 -- Map positions (for the model's base strength, attackModel.ts `warPositions`): def_slot / def_n is the
--- base's place in the opponent lineup (1 = top) and that lineup's size, def_in_th / def_n_th its place
--- among the bases of its own TH, att_slot / att_n the attacker's place in our lineup. Slots are RANKS of
+-- base's place in the opponent lineup (1 = top) and that lineup's size, def_eff_th the TH the base plays
+-- as (its own, or the lowest TH above it on the map: `playedAsThs`), def_in_th / def_n_th its place among
+-- the bases playing as that TH, att_slot / att_n the attacker's place in our lineup. Slots are RANKS of
 -- the stored map positions, which have gaps in CWL.
 --
 -- `person` is the attacker's linked person (player_accounts.person_id, empty when unlinked): the
@@ -29,11 +30,16 @@ COPY (
     UNION ALL
     SELECT r.id, e ->> 'tag', (e ->> 'th')::int, (e ->> 'pos')::int
     FROM cwl_rounds r, jsonb_array_elements(r.opponent_lineup) e
-  ), defender AS (
-    SELECT round_id, tag,
-           rank() OVER (PARTITION BY round_id ORDER BY pos) AS def_slot, count(*) OVER (PARTITION BY round_id) AS def_n,
-           rank() OVER (PARTITION BY round_id, th ORDER BY pos) AS def_in_th, count(*) OVER (PARTITION BY round_id, th) AS def_n_th
+  ), played AS (
+    -- The TH each base plays as (attackModel.ts `playedAsThs`): its own, or the lowest TH above it.
+    SELECT round_id, tag, pos,
+           least(th, coalesce(min(th) OVER (PARTITION BY round_id ORDER BY pos ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), th)) AS def_eff_th
     FROM opp
+  ), defender AS (
+    SELECT round_id, tag, def_eff_th,
+           rank() OVER (PARTITION BY round_id ORDER BY pos) AS def_slot, count(*) OVER (PARTITION BY round_id) AS def_n,
+           rank() OVER (PARTITION BY round_id, def_eff_th ORDER BY pos) AS def_in_th, count(*) OVER (PARTITION BY round_id, def_eff_th) AS def_n_th
+    FROM played
   ), ours AS (
     SELECT round_id, player_tag AS tag, map_position AS pos FROM war_members WHERE map_position IS NOT NULL
     UNION ALL
@@ -43,7 +49,7 @@ COPY (
     FROM ours
   )
   SELECT a.*, CASE WHEN prior IS NULL THEN 'fresh' WHEN prior >= 3 THEN 'dead' ELSE 'cleanup' END AS label,
-         d.def_slot, d.def_n, d.def_in_th, d.def_n_th, u.att_slot, u.att_n, pa.person_id AS person
+         d.def_slot, d.def_n, d.def_in_th, d.def_n_th, d.def_eff_th, u.att_slot, u.att_n, pa.person_id AS person
   FROM (
     SELECT a.*, max(stars) OVER (PARTITION BY round_id, defender_tag ORDER BY attack_order
                                  ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior

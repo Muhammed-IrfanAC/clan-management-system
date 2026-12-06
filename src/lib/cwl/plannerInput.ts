@@ -14,10 +14,10 @@
  *    scored against the group's clans this clan has not been drawn against yet.
  */
 import type { LineupBase } from '@/types/database';
-import { baseRanks, expectedStars, UNRATED, type AccountRating } from './attackModel';
+import { expectedStars, mapBases, UNRATED, type AccountRating } from './attackModel';
 import type { PlannerAccount, PlannerInput, PlannerRound } from './planner';
 import type { FamilyRanking, LeagueCarryView } from './familyStrength';
-import { observedWarOrder, type ObservedLineup } from './warOrder';
+import { observedPlaysAs, observedWarOrder, type ObservedLineup } from './warOrder';
 
 export const SEASON_ROUNDS = 7;
 
@@ -209,9 +209,11 @@ export function livePendingStars(
     const thLevel = acc?.thLevel ?? 0;
     const slot = slots.get(key);
     const enemy = enemyThByPosition(live.opponent_lineup);
-    const defenderTh = (slot != null ? enemy?.[slot - 1] : undefined) ?? thLevel;
-    // How strong the mirror base is for its TH; a mid base when the enemy lineup is not stored.
-    const baseRank = slot != null && enemy?.[slot - 1] != null ? baseRanks(enemy)[slot - 1] : 0;
+    // The mirror base as the model reads it (the TH it plays as, how strong it is for that TH); a mid
+    // base of the attacker's own TH when the enemy lineup is not stored.
+    const base = slot != null && enemy?.[slot - 1] != null ? mapBases(enemy)[slot - 1] : null;
+    const defenderTh = base?.th ?? thLevel;
+    const baseRank = base?.baseRank ?? 0;
     out.set(
       key,
       expectedStars(
@@ -250,6 +252,7 @@ export function buildPlannerInput(src: PlannerSource): PlannerInput {
   }
 
   const warOrder = observedWarOrder(src.lineupHistory ?? []);
+  const playsAs = observedPlaysAs(src.lineupHistory ?? [], new Map(src.roster.map((a) => [a.playerTag, a.thLevel] as const)));
   // The in-game "out" toggle is a short-term request, so it applies to the next war only.
   const preferenceOut = new Set(src.roster.filter((a) => optedOutInGame(a, src.now)).map((a) => a.playerTag));
 
@@ -265,6 +268,7 @@ export function buildPlannerInput(src: PlannerSource): PlannerInput {
     ruleBreaker: flagsByTag.get(a.playerTag)?.has('rule_breaker') ?? false,
     optedOut: src.optedOut.has(a.playerTag),
     warOrder: warOrder.get(a.playerTag) ?? null,
+    playsAsTh: playsAs.get(a.playerTag) ?? null,
     rating: a.rating ?? null,
     leagueCarry: a.leagueCarry ?? null,
   }));

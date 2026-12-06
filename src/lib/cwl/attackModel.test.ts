@@ -11,9 +11,11 @@ import {
   LEAGUE_SPREAD,
   leagueStrength,
   leagueTopShare,
+  mapBases,
   MAX_TH,
   mirrorChance,
   newcomerOffset,
+  playedAsThs,
   RANKED,
   rankedHistory,
   rankedLogit,
@@ -101,17 +103,17 @@ describe('league strength', () => {
 describe('baseLogit — parity with the fitting script', () => {
   // Fixtures printed by `scripts/attack-model/model.py --export` from the unrounded fit.
   it.each([
-    [{ attackerTh: 17, defenderTh: 17, leagueTier: 32, cwl: true }, 1.8337],
-    [{ attackerTh: 15, defenderTh: 17, leagueTier: 29, cwl: true }, 0.7204],
-    [{ attackerTh: 18, defenderTh: 17, leagueTier: 34, cwl: true }, 3.1833],
-    [{ attackerTh: 12, defenderTh: 15, leagueTier: 20, cwl: false, cleanup: true, secondAttack: true }, -1.4138],
-    [{ attackerTh: 16, defenderTh: 17, leagueTier: 31, cwl: false, leagueImputed: true }, 1.8613],
-    [{ attackerTh: 10, defenderTh: 14, leagueTier: 12, cwl: true }, -2.5445],
-    [{ attackerTh: 19, defenderTh: 19, leagueTier: 34, cwl: true }, 0.3207],
-    [{ attackerTh: 19, defenderTh: 18, leagueTier: 35, cwl: false }, 2.7762],
+    [{ attackerTh: 17, defenderTh: 17, leagueTier: 32, cwl: true }, 1.9379],
+    [{ attackerTh: 15, defenderTh: 17, leagueTier: 29, cwl: true }, 0.5504],
+    [{ attackerTh: 18, defenderTh: 17, leagueTier: 34, cwl: true }, 3.3461],
+    [{ attackerTh: 12, defenderTh: 15, leagueTier: 20, cwl: false, cleanup: true, secondAttack: true }, -2.004],
+    [{ attackerTh: 16, defenderTh: 17, leagueTier: 31, cwl: false, leagueImputed: true }, 1.5126],
+    [{ attackerTh: 10, defenderTh: 14, leagueTier: 12, cwl: true }, -2.8667],
+    [{ attackerTh: 19, defenderTh: 19, leagueTier: 34, cwl: true }, 0.1604],
+    [{ attackerTh: 19, defenderTh: 18, leagueTier: 35, cwl: false }, 2.6392],
     // Base strength: a near-top TH18 base at mirror, and a weak TH18 base a quarter of the map above the attacker.
-    [{ attackerTh: 18, defenderTh: 18, leagueTier: 33, cwl: true, baseRank: 0.45 }, 0.5955],
-    [{ attackerTh: 17, defenderTh: 18, leagueTier: 32, cwl: false, secondAttack: true, baseRank: -0.3, mapGap: 0.25 }, 1.4806],
+    [{ attackerTh: 18, defenderTh: 18, leagueTier: 33, cwl: true, baseRank: 0.45 }, 0.6725],
+    [{ attackerTh: 17, defenderTh: 18, leagueTier: 32, cwl: false, secondAttack: true, baseRank: -0.3, mapGap: 0.25 }, 1.1902],
   ])('%o → %f', (ctx, logit) => {
     expect(baseLogit(ctx)).toBeCloseTo(logit, 2);
   });
@@ -161,11 +163,32 @@ describe('base strength', () => {
       [{ tag: 'e3', th: 18, pos: 9 }, { tag: 'e1', th: 19, pos: 2 }, { tag: 'e2', th: 18, pos: 5 }, { tag: 'e4', th: 18, pos: 14 }],
       [{ tag: '#B', pos: 30 }, { tag: '#A', pos: 4 }, { tag: '#GONE', pos: null }],
     );
-    expect(map.defenders.get('e1')).toEqual({ baseRank: 0, share: 0.25 });
+    expect(map.defenders.get('e1')).toEqual({ th: 19, baseRank: 0, share: 0.25 });
     expect(map.defenders.get('e2')!.baseRank).toBeCloseTo(1 / 3); // the top TH18 base
     expect(map.defenders.get('e4')).toMatchObject({ share: 1 });
     expect(map.defenders.get('e4')!.baseRank).toBeCloseTo(-1 / 3);
     expect([...map.attackers]).toEqual([['#A', 0.5], ['#B', 1]]); // no position: not on the map
+  });
+
+  it('reads a base below a lower TH as that TH: the game orders the map by war weight', () => {
+    // A rushed TH19 under a TH18, and a TH18 under a TH17 further down.
+    expect(playedAsThs([19, 19, 18, 19, 18, 17, 18])).toEqual([19, 19, 18, 18, 18, 17, 17]);
+    expect(playedAsThs([18, 18, 17])).toEqual([18, 18, 17]); // in order: unchanged
+    expect(playedAsThs([])).toEqual([]);
+    // The rushed TH19 joins the TH18 block at its place on the map.
+    const bases = mapBases([19, 18, 19, 18]);
+    expect(bases.map((b) => b.th)).toEqual([19, 18, 18, 18]);
+    expect(bases[0].baseRank).toBe(0); // the only TH19 left
+    expect(bases.slice(1).map((b) => b.baseRank)).toEqual(baseRanks([18, 18, 18]));
+  });
+
+  it('carries the TH a base plays as into a war’s map', () => {
+    const map = warPositions(
+      [{ tag: 'e1', th: 19, pos: 1 }, { tag: 'e2', th: 18, pos: 2 }, { tag: 'e3', th: 19, pos: 3 }],
+      [],
+    );
+    expect(map.defenders.get('e1')!.th).toBe(19);
+    expect(map.defenders.get('e3')).toMatchObject({ th: 18, baseRank: -0.25 });
   });
 
   it('makes the top base of a TH harder than its bottom one, and a base above the attacker’s place harder still', () => {
@@ -283,6 +306,20 @@ describe('ratedHistory', () => {
     });
     expect(history).toHaveLength(1);
     expect(history[0]).toMatchObject({ attackerTag: '#A', cwl: true, leagueTier: 33, leagueImputed: true });
+  });
+
+  it('rates a hit on a rushed base as a hit on the TH it plays as', () => {
+    const positions = new Map([
+      ['w1', warPositions([{ tag: '#E1', th: 16, pos: 1 }, { tag: '#E2', th: 17, pos: 2 }], [{ tag: '#A', pos: 2 }])],
+    ]);
+    const [rushed, unmapped] = ratedHistory({
+      regular: [row({ defender_tag: '#E2', defender_th: 17 }), row({ round_id: 'w2', defender_tag: '#E2', defender_th: 17 })],
+      cwl: [],
+      current: new Map(),
+      positions,
+    });
+    expect(rushed.defenderTh).toBe(16); // a TH17 under a TH16: no hit-up
+    expect(unmapped.defenderTh).toBe(17); // no stored map: its own TH
   });
 
   it('carries the strength of the base hit when the war’s map is known', () => {
@@ -424,11 +461,11 @@ describe('ratedHistory — kept Ranked weeks', () => {
 describe('Ranked attacks — parity with the fitting script', () => {
   // `model.py --export`: rankedLogit fixtures, (attacker TH, defender TH, tier) → logit.
   it.each([
-    [17, 18, 32, 0.3939],
-    [19, 19, 35, -1.9786],
-    [18, 17, 34, 1.2013],
-    [16, 16, 29, 1.584],
-    [19, 19, 36, -1.4015], // Legend I: no attacks to fit yet, so Legend II's level
+    [17, 18, 32, 0.4359],
+    [19, 19, 35, -2.076],
+    [18, 17, 34, 1.2897],
+    [16, 16, 29, 1.5949],
+    [19, 19, 36, -1.4678], // Legend I: no attacks to fit yet, so Legend II's level
   ])('TH%i on TH%i in tier %i → %f', (attackerTh, defenderTh, tier, logit) => {
     expect(rankedLogit({ attackerTh, defenderTh, leagueTier: tier })).toBeCloseTo(logit, 2);
   });
