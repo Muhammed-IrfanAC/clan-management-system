@@ -13,6 +13,7 @@ import PlanSummary from '@/components/cwl/planner/PlanSummary';
 import NextWarPanel from '@/components/cwl/planner/NextWarPanel';
 import WeekGrid from '@/components/cwl/planner/WeekGrid';
 import SwapsPanel from '@/components/cwl/planner/SwapsPanel';
+import GroupsPanel from '@/components/cwl/planner/GroupsPanel';
 
 /**
  * The per-clan CWL war planner: who plays which war this week. Everyone to 8★ first, then the most
@@ -39,6 +40,7 @@ export default function CwlClanPlannerPage({
   const load = useCwlPlannerStore((s) => s.load);
   const loading = useCwlPlannerStore((s) => s.loading);
   const ratingsAsOf = useCwlPlannerStore((s) => s.ratingsAsOf);
+  const targeting = useCwlPlannerStore((s) => s.targeting);
   const loadedSeason = useCwlPlannerStore((s) => s.seasonId);
   const toast = useCwlPlannerStore((s) => s.toast);
   const setToast = useCwlPlannerStore((s) => s.setToast);
@@ -79,7 +81,7 @@ export default function CwlClanPlannerPage({
             <h1 style={{ fontSize: '2rem', margin: 0 }}>{clanName(clanId)} · War Planner</h1>
           </div>
           <p className="text-muted" style={{ margin: '4px 0 0' }}>
-            Everyone to 8★ first, then the most clan stars. Mirror hits; strength is TH against Ranked league. {ratingsAsOfText(ratingsAsOf)}
+            Everyone to 8★ first, then the most clan stars. {targeting === 'groups' ? 'Attack groups of five' : 'Mirror hits'}; strength is TH against Ranked league. {ratingsAsOfText(ratingsAsOf)}
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)', flexWrap: 'wrap' }}>
@@ -108,6 +110,7 @@ export default function CwlClanPlannerPage({
         <>
           <PlanSummary />
           <NextWarPanel />
+          <GroupsPanel />
           <SwapsPanel />
           <WeekGrid />
         </>

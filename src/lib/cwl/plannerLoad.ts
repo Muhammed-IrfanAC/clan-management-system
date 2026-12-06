@@ -18,6 +18,7 @@ import {
 import type { ObservedLineup } from './warOrder';
 import { loadDailyHistory } from './ratingSnapshot';
 import { loadFamilyRanking } from './familyStrengthLoad';
+import { isTargeting, type Targeting } from './attackGroups';
 
 export interface PlannerRound extends SourceRound {
   opponent_name: string | null;
@@ -45,6 +46,8 @@ export interface PlannerData extends PlannerSource {
   groupClans: SourceGroupClan[];
   /** The 06:00 UTC (ISO) the roster's ratings describe (ratingSnapshot.ts). */
   ratingsAsOf: string;
+  /** How this clan assigns targets this season: mirror hits, or groups of five (attackGroups.ts). */
+  targeting: Targeting;
 }
 
 type AccountEmbed = {
@@ -147,7 +150,7 @@ type AllocationRow = {
 
 export async function loadPlannerData(seasonId: string, clanId: string): Promise<PlannerData> {
   const [clansRes, allocRes, roundsRes, overridesRes, flagsRes, optoutRes, groupRes] = await Promise.all([
-    supabase.from('cwl_season_clans').select('clan_id, war_size, priority').eq('season_id', seasonId),
+    supabase.from('cwl_season_clans').select('clan_id, war_size, priority, targeting').eq('season_id', seasonId),
     supabase
       .from('cwl_allocations')
       .select(
@@ -171,7 +174,8 @@ export async function loadPlannerData(seasonId: string, clanId: string): Promise
   ]);
   for (const r of [clansRes, allocRes, roundsRes, overridesRes, flagsRes, optoutRes, groupRes]) if (r.error) throw r.error;
 
-  const clanRows = (clansRes.data as { clan_id: string; war_size: number; priority: number }[]) || [];
+  const clanRows = (clansRes.data as { clan_id: string; war_size: number; priority: number; targeting: string | null }[]) || [];
+  const ownClan = clanRows.find((c) => c.clan_id === clanId);
   const optedOut = new Set(((optoutRes.data as { player_account_tag: string }[]) || []).map((r) => r.player_account_tag));
   const flags = (flagsRes.data as FlagRow[]) || [];
   const banned = new Set(flags.filter((f) => f.flag === 'banned').map((f) => f.player_account_tag));
@@ -233,7 +237,7 @@ export async function loadPlannerData(seasonId: string, clanId: string): Promise
   });
 
   return {
-    warSize: clanRows.find((c) => c.clan_id === clanId)?.war_size ?? 15,
+    warSize: ownClan?.war_size ?? 15,
     roster,
     rounds,
     members,
@@ -244,5 +248,7 @@ export async function loadPlannerData(seasonId: string, clanId: string): Promise
     lineupHistory,
     ranking,
     ratingsAsOf: new Date(asOf).toISOString(),
+    // 'optimal' was reserved in migration 046 and never implemented: it plans as mirror.
+    targeting: isTargeting(ownClan?.targeting) ? ownClan.targeting : 'mirror',
   };
 }

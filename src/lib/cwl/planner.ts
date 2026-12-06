@@ -11,7 +11,9 @@
  *  - Each war is played MIRROR: our base at map position k hits theirs at position k. Our map order
  *    is predicted as TH, then where the game placed each account in past lineups (warOrder.ts —
  *    the API has no war weight), then Ranked tier. Because positions shift whenever the lineup changes,
- *    a round is always evaluated as a whole lineup, never one player at a time.
+ *    a round is always evaluated as a whole lineup, never one player at a time. A clan may instead
+ *    attack in groups of five (attackGroups.ts); that ARRANGES the lineup chosen here and does not
+ *    change who is chosen — re-planning the season on group scores gained under a star.
  *  - Per-attack expectation comes from the attack model (attackModel.ts): the chance of a triple from
  *    the TH levels hit up or down, the attacker's TH and league, the account's own rating learned from
  *    its war history, and how strong the base is for its TH (its place among the opponent's bases of
