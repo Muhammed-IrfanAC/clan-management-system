@@ -1,15 +1,17 @@
 /**
- * The Strength history for the page (server-only): the stored rating days on the current model, and
- * the rows the two charts draw — today's top accounts' ranks, or one account's strength. The days and
- * how they are kept on one model: strengthHistory.ts and ratingSnapshotSync.ts.
+ * The Strength history for the page (server-only): the stored rating days on the current model, every
+ * account's recent strength for the Trend column, and one account's strength for its chart. The days
+ * and how they are kept on one model: strengthHistory.ts and ratingSnapshotSync.ts.
  */
 import { supabase } from '@/lib/supabase';
 import { RATING_MODEL } from './attackModel';
 import type { SkillCuts } from './familyStrength';
 import { ratingDay } from './ratingDay';
-import { accountSeries, daysBefore, HISTORY_DAYS, rankSeries, type HistoryDay, type HistoryRow, type StrengthPoint } from './strengthHistory';
+import { accountSeries, daysBefore, HISTORY_DAYS, skillSeries, TREND_DAYS, type HistoryDay, type HistoryRow, type StrengthPoint } from './strengthHistory';
 
 const PAGE = 1000;
+/** Tags per `in` filter, which keeps the request URL short. */
+const TAG_CHUNK = 150;
 
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
@@ -25,6 +27,12 @@ export async function loadHistoryDays(now = Date.now()): Promise<HistoryDay[]> {
 }
 
 async function readRows(tags: readonly string[], firstDay: string): Promise<HistoryRow[]> {
+  const chunks: string[][] = [];
+  for (let i = 0; i < tags.length; i += TAG_CHUNK) chunks.push(tags.slice(i, i + TAG_CHUNK));
+  return (await Promise.all(chunks.map((chunk) => readChunk(chunk, firstDay)))).flat();
+}
+
+async function readChunk(tags: readonly string[], firstDay: string): Promise<HistoryRow[]> {
   const out: HistoryRow[] = [];
   for (let from = 0; ; from += PAGE) {
     const { data, error } = await supabase
@@ -42,12 +50,12 @@ async function readRows(tags: readonly string[], firstDay: string): Promise<Hist
   }
 }
 
-/** The family chart: each of these accounts' rank on every stored day. */
-export async function loadTopHistory(tags: readonly string[]): Promise<{ days: HistoryDay[]; ranks: Record<string, (number | null)[]> }> {
-  const days = await loadHistoryDays();
-  if (!days.length || !tags.length) return { days, ranks: {} };
+/** The Trend column: every one of these accounts' strength on each stored day of the last TREND_DAYS. */
+export async function loadTrends(tags: readonly string[]): Promise<{ days: string[]; skills: Record<string, (number | null)[]> }> {
+  const days = (await loadHistoryDays()).slice(-TREND_DAYS);
+  if (!days.length || !tags.length) return { days: [], skills: {} };
   const rows = await readRows(tags, days[0].day);
-  return { days, ranks: Object.fromEntries(rankSeries(tags, days, rows)) };
+  return { days: days.map((d) => d.day), skills: Object.fromEntries(skillSeries(tags, days, rows)) };
 }
 
 /** One account's strength, rank and label on every stored day, with each day's label cut-offs. */

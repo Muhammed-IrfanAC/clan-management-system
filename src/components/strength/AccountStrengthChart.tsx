@@ -61,7 +61,7 @@ export default function AccountStrengthChart({ tag }: { tag: string }) {
   return (
     <div style={{ padding: '6px 0 2px' }}>
       <div style={{ fontSize: '0.76rem', marginBottom: 4 }} className="text-muted">
-        Strength {first.skill!.toFixed(2)} on {dayLabel(first.day)} → {last.skill!.toFixed(2)} on {dayLabel(last.day)}
+        Strength {first.skill!.toFixed(3)} on {dayLabel(first.day)} → {last.skill!.toFixed(3)} on {dayLabel(last.day)}
         {best.rank != null && <> · best rank #{best.rank} ({dayLabel(best.day)})</>}
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
@@ -93,7 +93,7 @@ export default function AccountStrengthChart({ tag }: { tag: string }) {
         {points.map((p, i) =>
           p.skill == null ? null : (
             <circle key={p.day} cx={x(i)} cy={y(p.skill)} r={3} fill={p.tier ? TIER_COLOR[p.tier] : 'var(--color-muted)'}>
-              <title>{`${dayLabel(p.day)}: strength ${p.skill.toFixed(2)}${p.rank != null ? ` · #${p.rank}` : ''}${p.tier ? ` · ${p.tier}` : ''}`}</title>
+              <title>{`${dayLabel(p.day)}: strength ${p.skill.toFixed(3)}${p.rank != null ? ` · #${p.rank}` : ''}${p.tier ? ` · ${p.tier}` : ''}`}</title>
             </circle>
           ),
         )}

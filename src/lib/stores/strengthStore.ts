@@ -1,25 +1,25 @@
 /**
  * Zustand store for the Strength page (`/dashboard/strength`): the family ranking from
- * `/api/views/strength` (server truth, read-only — the page has no mutations), the family chart's
- * history, each opened account's strength series (fetched once, on first open), and the transient UI
+ * `/api/views/strength` (server truth, read-only — the page has no mutations), the Trend column's
+ * data, each opened account's strength series (fetched once, on first open), and the transient UI
  * state: the search box, the table's sort and which account's chart is open.
  */
 import { create } from 'zustand';
 import type { FamilyStrengthAccount, SkillCuts } from '@/lib/cwl/familyStrength';
 import type { HistoryDay, StrengthPoint } from '@/lib/cwl/strengthHistory';
 
-export type StrengthSortKey = 'rank' | 'name' | 'skill' | 'th' | 'league' | 'cwl' | 'war' | 'ranked' | 'clan';
+export type StrengthSortKey = 'rank' | 'name' | 'skill' | 'trend' | 'th' | 'league' | 'cwl' | 'war' | 'ranked' | 'clan';
 
-/** The family chart: today's top accounts' rank on each stored day. */
-export type TopHistory = { days: HistoryDay[]; ranks: Record<string, (number | null)[]> };
 export type AccountSeries = { days: HistoryDay[]; points: StrengthPoint[] };
+/** The Trend column: each account's strength per day over the last TREND_DAYS stored days. */
+export type Trends = { days: string[]; skills: Record<string, (number | null)[]> };
 
 type StrengthState = {
   accounts: FamilyStrengthAccount[];
   cuts: SkillCuts | null;
   /** The 06:00 UTC (ISO) the ratings describe; they are taken once a day (ratingSnapshot.ts). */
   ratingsAsOf: string | null;
-  history: TopHistory | null;
+  trend: Trends | null;
   loading: boolean;
   error: string | null;
   search: string;
@@ -40,14 +40,14 @@ type StrengthState = {
 
 /** The direction a column sorts in first: best first for the numbers, A–Z for the names. */
 const DESC_FIRST: Record<StrengthSortKey, boolean> = {
-  rank: false, name: false, skill: true, th: true, league: true, cwl: true, war: true, ranked: true, clan: false,
+  rank: false, name: false, skill: true, trend: true, th: true, league: true, cwl: true, war: true, ranked: true, clan: false,
 };
 
 export const useStrengthStore = create<StrengthState>((set, get) => ({
   accounts: [],
   cuts: null,
   ratingsAsOf: null,
-  history: null,
+  trend: null,
   loading: true,
   error: null,
   search: '',
@@ -64,7 +64,7 @@ export const useStrengthStore = create<StrengthState>((set, get) => ({
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body?.error || 'Failed to load strength');
       // A fresh load may follow a new day's ratings: drop the series fetched for the old ones.
-      set({ accounts: body.accounts ?? [], cuts: body.cuts ?? null, ratingsAsOf: body.ratingsAsOf ?? null, history: body.history ?? null, series: {}, loading: false });
+      set({ accounts: body.accounts ?? [], cuts: body.cuts ?? null, ratingsAsOf: body.ratingsAsOf ?? null, trend: body.trend ?? null, series: {}, loading: false });
     } catch (err) {
       set({ loading: false, error: err instanceof Error ? err.message : 'Failed to load strength' });
     }

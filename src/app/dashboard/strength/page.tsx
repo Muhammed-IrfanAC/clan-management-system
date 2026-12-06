@@ -6,7 +6,6 @@ import { useStrengthStore } from '@/lib/stores/strengthStore';
 import { ratingsAsOfText } from '@/lib/cwl/ratingDay';
 import TierLegend from '@/components/strength/TierLegend';
 import StrengthTable from '@/components/strength/StrengthTable';
-import TopRankChart from '@/components/strength/TopRankChart';
 
 /**
  * Every active family account ranked by the attack model. The header's clan switcher filters the
@@ -48,7 +47,6 @@ export default function StrengthPage() {
       ) : (
         <>
           <TierLegend />
-          <TopRankChart />
           <StrengthTable />
         </>
       )}

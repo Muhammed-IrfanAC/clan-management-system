@@ -7,12 +7,14 @@ import { useClan } from '@/lib/ClanContext';
 import { tierLabel } from '@/lib/cwl/leagues';
 import type { FamilyStrengthAccount } from '@/lib/cwl/familyStrength';
 import { useStrengthStore, type StrengthSortKey } from '@/lib/stores/strengthStore';
+import { trendChange } from '@/lib/cwl/strengthHistory';
 import AccountStrengthChart from './AccountStrengthChart';
+import TrendCell from './TrendCell';
 import { pct, TIER_COLOR } from './tiers';
 
 const th: React.CSSProperties = { textAlign: 'left', padding: '8px 8px', fontSize: '0.66rem', textTransform: 'uppercase', color: 'var(--color-muted)', whiteSpace: 'nowrap' };
 const td: React.CSSProperties = { padding: '7px 8px', fontSize: '0.84rem', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
-const COLUMNS = 9;
+const COLUMNS = 10;
 
 const rate = (n: number, d: number) => (d ? n / d : -1);
 
@@ -27,10 +29,11 @@ function records(a: FamilyStrengthAccount) {
 }
 
 /** The value a column sorts on; unranked accounts always sort last, whatever the column. */
-function sortValue(a: FamilyStrengthAccount, key: StrengthSortKey): number | string {
+function sortValue(a: FamilyStrengthAccount, key: StrengthSortKey, trend: Record<string, (number | null)[]>): number | string {
   switch (key) {
     case 'rank': return a.rank ?? Infinity;
     case 'skill': return a.skill ?? -Infinity;
+    case 'trend': return trendChange(trend[a.playerTag] ?? []) ?? -Infinity;
     case 'name': return a.name.toLowerCase();
     case 'clan': return (a.clanName ?? '').toLowerCase();
     case 'th': return a.thLevel;
@@ -53,6 +56,7 @@ export default function StrengthTable() {
   const sort = useStrengthStore((s) => s.sort);
   const sortBy = useStrengthStore((s) => s.sortBy);
   const openTag = useStrengthStore((s) => s.openTag);
+  const trend = useStrengthStore((s) => s.trend);
   const toggleOpen = useStrengthStore((s) => s.toggleOpen);
   const { selectedClanId } = useClan();
 
@@ -63,12 +67,12 @@ export default function StrengthTable() {
       .filter((a) => !q || [a.name, a.playerTag, a.personName ?? ''].some((s) => s.toLowerCase().includes(q)));
     return shown.sort((x, y) => {
       if ((x.rank == null) !== (y.rank == null)) return x.rank == null ? 1 : -1;
-      const vx = sortValue(x, sort.key);
-      const vy = sortValue(y, sort.key);
+      const vx = sortValue(x, sort.key, trend?.skills ?? {});
+      const vy = sortValue(y, sort.key, trend?.skills ?? {});
       const c = vx < vy ? -1 : vx > vy ? 1 : 0;
       return (sort.desc ? -c : c) || (x.rank ?? Infinity) - (y.rank ?? Infinity);
     });
-  }, [accounts, search, sort, selectedClanId]);
+  }, [accounts, search, sort, selectedClanId, trend]);
 
   const head = (key: StrengthSortKey, label: string, align: 'left' | 'right' = 'left') => (
     <th style={{ ...th, textAlign: align }}>
@@ -94,6 +98,7 @@ export default function StrengthTable() {
             {head('rank', '#')}
             {head('name', 'Account')}
             {head('skill', 'Strength', 'right')}
+            {head('trend', `Trend ${trend?.days.length ? `(${trend.days.length}d)` : ''}`)}
             {head('th', 'TH', 'right')}
             {head('league', 'League')}
             {head('cwl', 'CWL 3★', 'right')}
@@ -132,7 +137,8 @@ export default function StrengthTable() {
                       {a.personId ? a.playerTag : `${a.playerTag} · unlinked`}
                     </div>
                   </td>
-                  <td style={{ ...td, textAlign: 'right', fontWeight: 600 }}>{a.skill != null ? a.skill.toFixed(2) : '—'}</td>
+                  <td style={{ ...td, textAlign: 'right', fontWeight: 600 }}>{a.skill != null ? a.skill.toFixed(3) : '—'}</td>
+                  <td style={td}><TrendCell values={trend?.skills[a.playerTag]} /></td>
                   <td style={{ ...td, textAlign: 'right' }}>{a.thLevel}</td>
                   <td style={{ ...td, fontSize: '0.78rem' }}>{tierLabel(a.leagueTier)}</td>
                   <td style={{ ...td, textAlign: 'right' }}><Record {...rec.cwl} /></td>

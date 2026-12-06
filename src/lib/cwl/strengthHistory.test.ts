@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { accountSeries, accountsAsOf, daysBefore, rankSeries } from './strengthHistory';
+import { accountSeries, accountsAsOf, daysBefore, skillSeries, trendChange } from './strengthHistory';
 
 const WEEK = (iso: string) => Date.parse(iso);
 
@@ -54,7 +54,11 @@ describe('series', () => {
     ]);
   });
 
-  it('gives each followed account its rank per day', () => {
-    expect(rankSeries(['#A', '#B'], days, rows)).toEqual(new Map([['#A', [4, null, 6]], ['#B', [null, null, 40]]]));
+  it('gives each account its strength per day, and the change from its first stored day to its last', () => {
+    const skills = skillSeries(['#A', '#B'], days, rows);
+    expect(skills.get('#A')).toEqual([2.05, null, 2.05]);
+    expect(trendChange([null, 1.2, null, 1.5, null])).toBeCloseTo(0.3);
+    expect(trendChange(skills.get('#B')!)).toBeNull(); // one day only
   });
+
 });

@@ -4,7 +4,9 @@
  *
  * Every rating day is stored with the strength, rank, TH and league it was computed from (migration
  * 055) and with the model that computed it (attackModel RATING_MODEL). A day an older model computed is
- * recomputed by the sync (ratingSnapshotSync.ts), so the history is drawn on one model. A past day is
+ * recomputed by the sync (ratingSnapshotSync.ts), so the history is drawn on one model. A family rank
+ * chart was tried and dropped (2026-12-06): neighbouring accounts are 0.02–0.05 apart while a rating
+ * moves about 0.08 a day, so ranks swap constantly; the page shows strength instead. A past day is
  * recomputed for the accounts on today's ranking, each at the TH and league it held that week.
  */
 import type { SkillTier, WeekStanding } from './attackModel';
@@ -16,8 +18,10 @@ export const HISTORY_DAYS = 60;
 /** How many past days the sync recomputes per pass, and the time it may spend on them. */
 export const BACKFILL_DAYS_PER_PASS = 5;
 export const BACKFILL_BUDGET_MS = 8_000;
-/** How many accounts the family chart follows: today's top. */
-export const TOP_CHART_SIZE = 25;
+/** How many days the table's Trend column covers. */
+export const TREND_DAYS = 30;
+/** A change smaller than this reads as flat (no colour). */
+export const TREND_FLAT = 0.05;
 
 const DAY_MS = 86_400_000;
 
@@ -81,8 +85,14 @@ export function accountSeries(tag: string, days: readonly HistoryDay[], rows: re
   });
 }
 
-/** Each of `tags`' rank on every day (oldest first), for the family chart. */
-export function rankSeries(tags: readonly string[], days: readonly HistoryDay[], rows: readonly HistoryRow[]): Map<string, (number | null)[]> {
-  const at = new Map(rows.map((r) => [`${r.player_tag}|${r.day}`, r.rank] as const));
+/** Each of `tags`' strength on every day (oldest first), for the Trend column. */
+export function skillSeries(tags: readonly string[], days: readonly HistoryDay[], rows: readonly HistoryRow[]): Map<string, (number | null)[]> {
+  const at = new Map(rows.map((r) => [`${r.player_tag}|${r.day}`, r.skill] as const));
   return new Map(tags.map((tag) => [tag, days.map(({ day }) => at.get(`${tag}|${day}`) ?? null)] as const));
+}
+
+/** The change over a series: its last stored value minus its first; null with fewer than two. */
+export function trendChange(values: readonly (number | null)[]): number | null {
+  const shown = values.filter((v): v is number => v != null);
+  return shown.length < 2 ? null : shown[shown.length - 1] - shown[0];
 }
