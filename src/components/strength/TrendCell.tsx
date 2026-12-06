@@ -3,19 +3,31 @@
 import { TREND_FLAT, trendChange } from '@/lib/cwl/strengthHistory';
 
 const W = 72;
-const H = 20;
+const H = 26;
 
 /**
  * The Trend column: an account's strength over the last stored days as a small line, and the change
  * from the first of them to the last. Green up, red down, uncoloured within ±TREND_FLAT.
+ *
+ * Every row draws on the SAME vertical scale (`span`, the widest range in the family), centred on the
+ * account's own level: a steady account reads as a flat line and a big swing fills the box, so rows
+ * compare. Scaled per row, a 0.05 wobble looked as big as a 1.5 fall.
  */
-export default function TrendCell({ values }: { values: readonly (number | null)[] | undefined }) {
+export function trendSpan(series: Iterable<readonly (number | null)[]>): number {
+  let span = 0.2;
+  for (const values of series) {
+    const shown = values.filter((v): v is number => v != null);
+    if (shown.length > 1) span = Math.max(span, Math.max(...shown) - Math.min(...shown));
+  }
+  return span;
+}
+
+export default function TrendCell({ values, span }: { values: readonly (number | null)[] | undefined; span: number }) {
   const change = values ? trendChange(values) : null;
   if (!values || change == null) return <span className="text-muted">—</span>;
   const shown = values.filter((v): v is number => v != null);
   const lo = Math.min(...shown);
   const hi = Math.max(...shown);
-  const span = Math.max(hi - lo, 0.2); // a flat line stays flat, not stretched to fill the box
   const mid = (hi + lo) / 2;
   const x = (i: number) => (i * (W - 4)) / Math.max(1, values.length - 1) + 2;
   const y = (v: number) => H / 2 - ((v - mid) / span) * (H - 4);

@@ -9,7 +9,7 @@ import type { FamilyStrengthAccount } from '@/lib/cwl/familyStrength';
 import { useStrengthStore, type StrengthSortKey } from '@/lib/stores/strengthStore';
 import { trendChange } from '@/lib/cwl/strengthHistory';
 import AccountStrengthChart from './AccountStrengthChart';
-import TrendCell from './TrendCell';
+import TrendCell, { trendSpan } from './TrendCell';
 import { pct, TIER_COLOR } from './tiers';
 
 const th: React.CSSProperties = { textAlign: 'left', padding: '8px 8px', fontSize: '0.66rem', textTransform: 'uppercase', color: 'var(--color-muted)', whiteSpace: 'nowrap' };
@@ -59,6 +59,8 @@ export default function StrengthTable() {
   const trend = useStrengthStore((s) => s.trend);
   const toggleOpen = useStrengthStore((s) => s.toggleOpen);
   const { selectedClanId } = useClan();
+  // One scale for every sparkline, family-wide, so a clan view draws the same lines as the family view.
+  const span = useMemo(() => trendSpan(Object.values(trend?.skills ?? {})), [trend]);
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -138,7 +140,7 @@ export default function StrengthTable() {
                     </div>
                   </td>
                   <td style={{ ...td, textAlign: 'right', fontWeight: 600 }}>{a.skill != null ? a.skill.toFixed(3) : '—'}</td>
-                  <td style={td}><TrendCell values={trend?.skills[a.playerTag]} /></td>
+                  <td style={td}><TrendCell values={trend?.skills[a.playerTag]} span={span} /></td>
                   <td style={{ ...td, textAlign: 'right' }}>{a.thLevel}</td>
                   <td style={{ ...td, fontSize: '0.78rem' }}>{tierLabel(a.leagueTier)}</td>
                   <td style={{ ...td, textAlign: 'right' }}><Record {...rec.cwl} /></td>
