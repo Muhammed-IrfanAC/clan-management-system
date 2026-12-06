@@ -16,7 +16,7 @@ vi.mock('@/lib/coc-api', () => ({
   },
 }));
 
-import { REFRESH_AFTER_MS, syncRankedAttacks } from './attackSync';
+import { OVER_CAP_REFRESH_MS, REFRESH_AFTER_MS, syncRankedAttacks } from './attackSync';
 
 const NOW = new Date('2026-11-04T20:00:00Z');
 const attack = (opp: string, ts = '20261103T120000.000Z') => ({
@@ -43,7 +43,7 @@ describe('syncRankedAttacks', () => {
     const result = await run();
     expect(h.reads).toEqual(['#DUE']);
     expect(result).toEqual({ checked: 1, stored: 2, remaining: 0 });
-    expect(h.db.rows('ranked_attacks').map((r) => [r.player_tag, r.opponent_tag, r.attacker_th])).toEqual([['#DUE', '#X', 16], ['#DUE', '#Y', 16]]);
+    expect(h.db.rows('ranked_attacks').map((r) => [r.player_tag, r.opponent_tag, r.attacker_th, r.opponent_th_api])).toEqual([['#DUE', '#X', 16, 17], ['#DUE', '#Y', 16, 17]]);
     expect(h.db.rows('player_accounts').find((r) => r.player_tag === '#DUE')!.battle_log_checked_at).toBe(NOW.toISOString());
   });
 
@@ -62,5 +62,18 @@ describe('syncRankedAttacks', () => {
     const result = await run();
     expect(result).toEqual({ checked: 0, stored: 0, remaining: 1 });
     expect(h.db.rows('player_accounts').find((r) => r.player_tag === '#DUE')!.battle_log_checked_at).toBeNull();
+  });
+
+  it('re-reads an account whose week can overflow the log after 30 minutes, others after 6 hours, overflowing ones first', async () => {
+    const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
+    h.db.seed('player_accounts', [
+      { player_tag: '#DRAGON_SOON', clan_id: 'c1', status: 'active', th_level: 15, league_tier_id: 105000030, battle_log_checked_at: ago(OVER_CAP_REFRESH_MS + 60_000) },
+      { player_tag: '#DRAGON_LATE', clan_id: 'c1', status: 'active', th_level: 15, league_tier_id: 105000030, battle_log_checked_at: ago(REFRESH_AFTER_MS + 3 * 3600_000) },
+      { player_tag: '#ELECTRO', clan_id: 'c1', status: 'active', th_level: 17, league_tier_id: 105000032, battle_log_checked_at: ago(OVER_CAP_REFRESH_MS + 60_000) },
+    ]);
+    // #DUE (Electro 31, never read) and #ELECTRO are over the cap; #FRESH (Electro 32) was read a minute ago.
+    await syncRankedAttacks({ deadline: Date.now() + 10_000, now: NOW });
+    expect(h.reads.slice(0, 2).sort()).toEqual(['#DUE', '#ELECTRO']);
+    expect(h.reads.slice(2)).toEqual(['#DRAGON_LATE']);
   });
 });

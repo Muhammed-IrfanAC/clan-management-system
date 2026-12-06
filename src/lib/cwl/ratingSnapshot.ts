@@ -17,8 +17,8 @@
  */
 import { supabase } from '@/lib/supabase';
 import { loadAccountHistory, type AccountHistory, type LeagueCarry } from './ratingLoad';
-import type { AccountRating } from './attackModel';
-import type { AttackRecord } from './familyStrength';
+import { RATING_MODEL, type AccountRating } from './attackModel';
+import type { AttackRecord, SkillCuts } from './familyStrength';
 import { ratingDay } from './ratingDay';
 
 export { ratingDay, SNAPSHOT_HOUR_UTC } from './ratingDay';
@@ -36,15 +36,35 @@ export interface SnapshotRow {
   rating: AccountRating | null;
   record: AttackRecord | null;
   carry: LeagueCarry | null;
+  /** What the Strength page showed that day (migration 055): TH, league ordinal, strength, family rank. */
+  th_level: number | null;
+  league_tier: number | null;
+  skill: number | null;
+  rank: number | null;
 }
 
-/** One row per requested account, an unrated one included (stored as known-unrated for the day). */
-export function toSnapshotRows(day: string, asOf: number, tags: readonly string[], history: AccountHistory): SnapshotRow[] {
-  return [...new Set(tags)].map((tag) => {
+/** An account as the day ranked it (familyStrength `rankFamily`). */
+export interface RankedOnDay {
+  playerTag: string;
+  thLevel: number;
+  leagueTier: number | null;
+  skill: number | null;
+  rank: number | null;
+}
+
+/** One row per ranked account, an unrated one included (stored as known-unrated for the day). */
+export function toSnapshotRows(day: string, asOf: number, accounts: readonly RankedOnDay[], history: AccountHistory): SnapshotRow[] {
+  const byTag = new Map(accounts.map((a) => [a.playerTag, a] as const));
+  return [...byTag.values()].map((a) => {
+    const tag = a.playerTag;
     const r = history.ratings.get(tag);
     return {
       day,
       player_tag: tag,
+      th_level: a.thLevel || null,
+      league_tier: a.leagueTier,
+      skill: a.skill,
+      rank: a.rank,
       as_of: new Date(asOf).toISOString(),
       rating: r ? { mean: r.mean, variance: r.variance, attacks: r.attacks, ...(r.playerAttacks != null ? { playerAttacks: r.playerAttacks } : {}), lastAt: r.lastAt, lastTh: r.lastTh } : null,
       record: history.records.get(tag) ?? null,
@@ -71,7 +91,12 @@ export function fromSnapshotRows(rows: readonly Pick<SnapshotRow, 'player_tag' |
       });
     }
     const rec = row.record;
-    if (rec && num(rec.attacks) && num(rec.triples) && num(rec.cwlAttacks) && num(rec.cwlTriples)) out.records.set(row.player_tag, { ...rec });
+    if (rec && num(rec.attacks) && num(rec.triples) && num(rec.cwlAttacks) && num(rec.cwlTriples)) {
+      out.records.set(row.player_tag, {
+        attacks: rec.attacks, triples: rec.triples, cwlAttacks: rec.cwlAttacks, cwlTriples: rec.cwlTriples,
+        ...(num(rec.rankedAttacks) && num(rec.rankedTriples) ? { rankedAttacks: rec.rankedAttacks, rankedTriples: rec.rankedTriples } : {}),
+      });
+    }
     const c = row.carry;
     if (c && num(c.strength) && c.from && num(c.from.weekStart) && num(c.from.th) && num(c.from.tier)) {
       out.carries.set(row.player_tag, { strength: c.strength, from: { weekStart: c.from.weekStart, th: c.from.th, tier: c.from.tier } });
@@ -80,9 +105,14 @@ export function fromSnapshotRows(rows: readonly Pick<SnapshotRow, 'player_tag' |
   return out;
 }
 
-/** The stored rows of a day for these tags. A failed read (e.g. migration 053 not applied) reads as none. */
+/**
+ * The stored rows of a day for these tags. A failed read (e.g. migration 053 not applied) reads as none,
+ * and so does a day an older model computed (it is recomputed by the sync, ratingSnapshotSync.ts).
+ */
 async function readSnapshot(day: string, tags: readonly string[]): Promise<Map<string, SnapshotRow>> {
   const out = new Map<string, SnapshotRow>();
+  const { data: taken, error: dayErr } = await supabase.from('cwl_rating_snapshot_days').select('model').eq('day', day).maybeSingle();
+  if (dayErr || (taken as { model: string | null } | null)?.model !== RATING_MODEL) return out;
   const chunks: string[][] = [];
   for (let i = 0; i < tags.length; i += TAG_CHUNK) chunks.push(tags.slice(i, i + TAG_CHUNK));
   try {
@@ -120,14 +150,17 @@ export async function loadDailyHistory(
   };
 }
 
-/** Store a day's ratings (idempotent: a re-run overwrites the same rows), then mark the day as taken. */
-export async function storeSnapshot(day: string, asOf: number, rows: readonly SnapshotRow[]): Promise<void> {
+/**
+ * Store a day's ratings (idempotent: a re-run overwrites the same rows), then mark the day as taken by
+ * this model, with the label cut-offs it was ranked with.
+ */
+export async function storeSnapshot(day: string, asOf: number, rows: readonly SnapshotRow[], cuts: SkillCuts): Promise<void> {
   for (let i = 0; i < rows.length; i += WRITE_CHUNK) {
     const { error } = await supabase.from('cwl_rating_snapshots').upsert(rows.slice(i, i + WRITE_CHUNK), { onConflict: 'day,player_tag' });
     if (error) throw error;
   }
   const { error } = await supabase
     .from('cwl_rating_snapshot_days')
-    .upsert({ day, as_of: new Date(asOf).toISOString(), taken_at: new Date().toISOString(), accounts: rows.length }, { onConflict: 'day' });
+    .upsert({ day, as_of: new Date(asOf).toISOString(), taken_at: new Date().toISOString(), accounts: rows.length, model: RATING_MODEL, cuts }, { onConflict: 'day' });
   if (error) throw error;
 }

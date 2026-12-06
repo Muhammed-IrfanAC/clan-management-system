@@ -6,6 +6,7 @@ import { useStrengthStore } from '@/lib/stores/strengthStore';
 import { ratingsAsOfText } from '@/lib/cwl/ratingDay';
 import TierLegend from '@/components/strength/TierLegend';
 import StrengthTable from '@/components/strength/StrengthTable';
+import TopRankChart from '@/components/strength/TopRankChart';
 
 /**
  * Every active family account ranked by the attack model. The header's clan switcher filters the
@@ -29,7 +30,7 @@ export default function StrengthPage() {
         <div>
           <h1 style={{ fontSize: '2rem', marginBottom: 'var(--space-xs)' }}>Strength</h1>
           <p className="text-muted" style={{ maxWidth: 760 }}>
-            Every account in the family, ranked by how well it attacks for its town hall: its Ranked league, adjusted by its war record with us. {ratingsAsOfText(ratingsAsOf)}
+            Every account in the family, ranked by its strength: how well it attacks for its town hall, from its Ranked league and results and its war record with us. The 3★ columns cover the last 60 days. Click an account to see its strength over time. {ratingsAsOfText(ratingsAsOf)}
           </p>
         </div>
         <div className="header-actions">
@@ -47,6 +48,7 @@ export default function StrengthPage() {
       ) : (
         <>
           <TierLegend />
+          <TopRankChart />
           <StrengthTable />
         </>
       )}

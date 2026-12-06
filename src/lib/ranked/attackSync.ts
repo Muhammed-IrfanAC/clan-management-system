@@ -1,18 +1,20 @@
 import { supabase } from '@/lib/supabase';
 import { fetchBattleLog } from '@/lib/coc-api';
-import { rankedAttackRows, type RankedAttackRow } from './attacks';
+import { OVER_CAP_REFRESH_MS, rankedAttackRows, rankedRefreshAfterMs, type RankedAttackRow } from './attacks';
 
 /**
  * Store the Ranked attacks of every active family account (`ranked_attacks`, migration 049) — a step
  * of the full sync, building up data a later attack model can learn from.
  *
- * The battle log is one CoC call per account and reaches back as little as 40 hours, so each account
- * is re-read once its last read is older than REFRESH_AFTER_MS — comfortably inside that — oldest
- * first, and only while the sync's deadline allows; whatever is left is picked up by the next sync.
+ * The battle log is one CoC call per account and reaches back as little as 40 hours, but keeps only
+ * the 16 most recent Ranked attacks. So each account is re-read once its last read is older than
+ * `rankedRefreshAfterMs`: 6 hours, or 30 minutes in a league whose week can overflow those 16 (Electro
+ * 31 and up). Those accounts first, then the most overdue, and only while the sync's deadline
+ * allows; whatever is left is picked up by the next sync.
  * Rows are inserted ON CONFLICT DO NOTHING, so re-reading a log only adds the attacks it has not
  * seen. An account whose log could not be read keeps its old check time and is retried next run.
  */
-export const REFRESH_AFTER_MS = 6 * 60 * 60_000;
+export { REFRESH_AFTER_MS, OVER_CAP_REFRESH_MS } from './attacks';
 const CONCURRENCY = 5;
 const CHUNK = 500;
 
@@ -26,10 +28,15 @@ export async function syncRankedAttacks(opts: { deadline: number; now?: Date }):
     .eq('status', 'active');
   if (error) throw error;
 
-  const staleBefore = now.getTime() - REFRESH_AFTER_MS;
+  // How far past its refresh interval each account is; due once that is positive.
+  const overdue = (a: AccountRow) =>
+    a.battle_log_checked_at ? now.getTime() - new Date(a.battle_log_checked_at).getTime() - rankedRefreshAfterMs(a.league_tier_id) : Infinity;
+  // When the deadline cuts a pass short, the accounts that can lose attacks (a week that overflows the
+  // log) go first; within each group, the most overdue.
+  const overCap = (a: AccountRow) => (rankedRefreshAfterMs(a.league_tier_id) === OVER_CAP_REFRESH_MS ? 1 : 0);
   const due = ((data as AccountRow[]) || [])
-    .filter((a) => !a.battle_log_checked_at || new Date(a.battle_log_checked_at).getTime() < staleBefore)
-    .sort((a, b) => (a.battle_log_checked_at ?? '').localeCompare(b.battle_log_checked_at ?? ''));
+    .filter((a) => overdue(a) > 0)
+    .sort((a, b) => overCap(b) - overCap(a) || overdue(b) - overdue(a) || 0);
 
   const checked: string[] = [];
   const rows: RankedAttackRow[] = [];

@@ -11,7 +11,8 @@ P(3★) per attack = logistic(base + rating).
           intercept per account, so the hit-up effects are not flattered by the best players being the
           ones who take hit-ups.
   rating  an online Bayesian logistic filter per account (mean + variance), predicting every attack
-          BEFORE its result is seen — exactly what the app does.
+          BEFORE its result is seen — exactly what the app does. Ranked League attacks (ranked.csv)
+          feed it too, at their own weight, measured against their league (the Ranked section).
 
 Evaluation is strictly by time: the dev period (two weeks) tunes the rating settings with the base
 fitted on everything before it; the test period (the last two ended weeks plus the current one) is
@@ -373,7 +374,8 @@ def newcomer_offset(n, newcomer):
 
 def filter_step(state, i, d_cols, base_z, hp, newcomer):
     """One attack through the rating filter (mirrors stepRating in attackModel.ts)."""
-    v0, q30, bump, w_reg = hp
+    v0, q30, bump, w_reg = hp[:4]
+    w_rank = hp[4] if len(hp) > 4 else 0.0  # a Ranked attack's weight (see the Ranked section below)
     tag, t, th, kind, yy, player = (c[i] for c in d_cols)
     m, v, n, lt, lth = state.get(tag, (0.0, v0, 0, None, None))
     known = state.get(('player', player), 0)  # attacks by this player so far, on any account
@@ -384,20 +386,20 @@ def filter_step(state, i, d_cols, base_z, hp, newcomer):
     z = base_z[i] + m + newcomer_offset(known, newcomer)
     pred = sig(z / math.sqrt(1 + math.pi * v / 8))
     p0 = sig(z)
-    w = 1.0 if kind == 'cwl' else w_reg
+    w = 1.0 if kind == 'cwl' else w_rank if kind == 'ranked' else w_reg
     v_new = 1 / (1 / v + w * p0 * (1 - p0))
     state[tag] = (m + v_new * w * (yy - p0), v_new, n + 1, t, th)
     state[('player', player)] = known + 1
     return pred
 
 
-def run_filter(d, base_z, v0, q30, bump, w_reg, newcomer=(0.0, 1.0)):
+def run_filter(d, base_z, v0, q30, bump, w_reg, w_rank=0.0, newcomer=(0.0, 1.0)):
     """Online rating per account over the whole history. Returns predictions made before each
     attack's result, and the final mean/variance per account."""
     cols = (d.attacker_tag.values, d.t.values, d.attacker_th.values, d.kind.values, d.y.values, d.player.values)
     state, preds = {}, np.empty(len(d))
     for i in range(len(d)):
-        preds[i] = filter_step(state, i, cols, base_z, (v0, q30, bump, w_reg), newcomer)
+        preds[i] = filter_step(state, i, cols, base_z, (v0, q30, bump, w_reg, w_rank), newcomer)
     accounts = {a: s for a, s in state.items() if not isinstance(a, tuple)}
     return preds, {a: s[0] for a, s in accounts.items()}, {a: s[1] for a, s in accounts.items()}
 
@@ -548,6 +550,121 @@ print(f'  dev  log loss: no penalty {dev_scores[(0.0, 1.0)]:.4f}, with {dev_scor
 print(f'  test log loss: no penalty {metrics(p_none, test_mask)["logloss"]:.4f}, with {metrics(p_new, test_mask)["logloss"]:.4f}')
 print('  penalty by attacks so far: ' + ', '.join(f'{n}: {newcomer_offset(n, NEWCOMER):+.2f}' for n in [0, 3, 5, 10, 20]))
 
+# ------------------------------------------------------------------ Ranked attacks as rating evidence
+# Ranked attacks (ranked_attacks, migration 049; export_ranked.sql) outnumber war attacks, and a test on
+# the 2026-12-06 local data found that how an account does in Ranked, measured against its league,
+# predicts its later WAR attacks beyond the war rating. Here they enter the rating filter like a regular
+# war attack, with their own weight (the fifth rating setting, w_rank), and are never scored: the
+# question is only whether they make the WAR predictions better.
+#
+# A Ranked attack's expectation is the war model's base (fitted on war attacks only, so its league term
+# still measures the attacker alone) plus Ranked's own terms, fitted with that base as an offset:
+#   - a level per league tier. In Ranked the opponent comes from the attacker's own league, and from
+#     Legend III up the game also weakens the attacker's heroes and troops, more in each Legend league;
+#     a level per tier puts all of that on the league, so a player is not marked down for playing there;
+#   - a hit-up adjustment on top of the war model's hit-up steps.
+# Only attacks before each period are used to fit them, like the base itself.
+try:
+    rk = pd.read_csv(f'{DIR}/ranked.csv')
+except FileNotFoundError:
+    rk = None
+    print('\n(no ranked.csv — Ranked section skipped; see README)')
+if rk is not None:
+    rk['t'] = pd.to_datetime(rk.battle_at, utc=True).map(lambda x: x.timestamp())
+    rk = rk.assign(kind='ranked', label='fresh', nth=0, base_rank=0.0, map_gap=0.0,
+                   attacker_league_tier_id=rk.attacker_league_tier_id.astype(float))
+    rk['player'] = rk.person.where(rk.person.notna() & (rk.person != ''), rk.attacker_tag)
+    _rt = [tier_at(r) for r in rk.itertuples()]
+    rk['tier'], rk['imputed'] = [x[0] for x in _rt], [x[1] for x in _rt]
+    # Only attacks whose week's league is known: a stand-in tier would say nothing about the opponents.
+    rk = rk[~rk.imputed.astype(bool) & rk.tier.notna() & (rk.tier > 0)].sort_values('t', kind='stable').reset_index(drop=True)
+    rk['league_th'] = rk.attacker_th
+    rk['up'] = rk.defender_th - rk.attacker_th
+    rk['lp'] = [league_strength(r.league_th, r.tier, r.t) for r in rk.itertuples()]
+    rk['lp'] = carry_lp(rk)
+    rk['y'] = (rk.stars == 3).astype(float)
+
+    RANK_BANDS = [('Dragon 28-', 1, 28), ('Dragon 29', 29, 29), ('Dragon 30', 30, 30), ('Electro 31', 31, 31), ('Electro 32', 32, 32),
+                  ('Electro 33', 33, 33), ('Legend III', 34, 34), ('Legend II', 35, 35), ('Legend I', 36, 36)]
+
+    def rank_design(d):
+        """Ranked's own terms: one level per league band (no shared intercept) and a hit-up adjustment."""
+        tier, up = d.tier.values, d.up.values
+        cols = {f'rank {name}': (tier >= lo) & (tier <= hi) for name, lo, hi in RANK_BANDS}
+        cols.update({'rank hit down': up < 0, 'rank up 1': up == 1, 'rank up 2+': up >= 2})
+        return np.column_stack([np.asarray(v, dtype=float) for v in cols.values()]), list(cols)
+
+    def fit_offset(X, yy, groups, offset, l2=0.01, v0=0.3):
+        """MAP logistic fit on top of a fixed offset, with a random intercept per account (as fit())."""
+        k, P = X.shape[1], groups.max() + 1
+
+        def f(w):
+            beta, b = w[:k], w[k:]
+            z = offset + X @ beta + b[groups]
+            nll = np.sum(np.logaddexp(0, z) - yy * z)
+            r = sig(z) - yy
+            return nll + 0.5 * l2 * np.sum(beta ** 2) + 0.5 * np.sum(b ** 2) / v0, np.concatenate([X.T @ r + l2 * beta, np.bincount(groups, weights=r, minlength=P) + b / v0])
+
+        return minimize(f, np.zeros(k + P), jac=True, method='L-BFGS-B', options={'maxiter': 3000}).x[:k]
+
+    _XR, _ = design(rk, league=True)
+    _RR, rank_names = rank_design(rk)
+
+    def ranked_z(before):
+        """Each Ranked attack's logit: the war base fitted before `before`, plus Ranked's terms fitted on the
+        Ranked attacks before it."""
+        train = df.t.values < before
+        beta = fit(Xw[train], y[train], pd.factorize(df.attacker_tag[train])[0])
+        z0 = _XR @ beta
+        rtrain = rk.t.values < before
+        gamma = fit_offset(_RR[rtrain], rk.y.values[rtrain], pd.factorize(rk.attacker_tag[rtrain])[0], z0[rtrain])
+        return z0 + _RR @ gamma, gamma
+
+    def run_windowed_ranked(z_war, z_rank, start, end, hp, newcomer, window_days):
+        """run_windowed with the Ranked attacks merged into each account's history (weight hp[4]).
+        Predictions are made, and returned, for the war attacks only."""
+        tags = np.concatenate([df.attacker_tag.values, rk.attacker_tag.values])
+        T = np.concatenate([df.t.values, rk.t.values])
+        order = np.argsort(T, kind='stable')  # war attacks first on a tie
+        cols = tuple(np.concatenate(pair)[order] for pair in [
+            (df.attacker_tag.values, rk.attacker_tag.values), (df.t.values, rk.t.values), (df.attacker_th.values, rk.attacker_th.values),
+            (df.kind.values, rk.kind.values), (y, rk.y.values), (df.player.values, rk.player.values)])
+        z = np.concatenate([z_war, z_rank])[order]
+        war_index = np.concatenate([np.arange(len(df)), np.full(len(rk), -1)])[order]
+        Tm = T[order]
+        use = (war_index >= 0) | (hp[4] > 0 if len(hp) > 4 else False)  # weight 0 = exactly the war-only rating
+        preds = np.full(len(df), np.nan)
+        for day0 in sorted({start + int((t - start) // 86400) * 86400 for t in df.t.values[(df.t.values >= start) & (df.t.values < end)]}):
+            state = {}
+            for i in np.where(use & (Tm >= day0 - window_days * 86400) & (Tm < day0))[0]:
+                filter_step(state, i, cols, z, hp, newcomer)
+            for i in np.where(use & (Tm >= day0) & (Tm < min(day0 + 86400, end)))[0]:
+                p = filter_step(state, i, cols, z, hp, newcomer)
+                if war_index[i] >= 0:
+                    preds[war_index[i]] = p
+        return preds
+
+    zr_dev, _ = ranked_z(DEV_START)
+    zr_test, gamma_test = ranked_z(TEST_START)
+    print(f'\n== Ranked attacks as rating evidence: {len(rk)} Ranked attacks with a known league '
+          f'({int((rk.t < DEV_START).sum())} before dev, {int((rk.t < TEST_START).sum())} before test)')
+    print('  Ranked terms on top of the war model (log-odds, fitted before the test period):')
+    _counts = _RR[rk.t.values < TEST_START].sum(axis=0)
+    print('   ' + '   '.join(f'{n[5:]} {g:+.2f} (n {int(c)})' for n, g, c in zip(rank_names, gamma_test, _counts)))
+    W_RANK_GRID = [0.0, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
+    cwl_test = test_mask & (df.kind.values == 'cwl')
+    cwl_dev = dev_mask & (df.kind.values == 'cwl')
+    rank_dev, rank_test = {}, {}
+    for w in W_RANK_GRID:
+        hp = tuple(HP_APP[:4]) + (w,)
+        pd_, pt_ = (run_windowed_ranked(z_dev, zr_dev, DEV_START, TEST_START, hp, NEWCOMER, RATING_WINDOW_DAYS),
+                    run_windowed_ranked(z_test, zr_test, TEST_START, float('inf'), hp, NEWCOMER, RATING_WINDOW_DAYS))
+        rank_dev[w], rank_test[w] = metrics(pd_, dev_mask)['logloss'], metrics(pt_, test_mask)['logloss']
+        print(f'  Ranked weight {w:<5} dev {rank_dev[w]:.4f} (CWL {metrics(pd_, cwl_dev)["logloss"]:.4f})   '
+              f'test {rank_test[w]:.4f} (CWL {metrics(pt_, cwl_test)["logloss"]:.4f}, AUC {metrics(pt_, test_mask)["auc"]:.3f})')
+    W_RANK = min(W_RANK_GRID, key=lambda w: rank_dev[w])
+    print(f'  chosen on dev: weight {W_RANK}; test {rank_test[0.0]:.4f} without Ranked -> {rank_test[W_RANK]:.4f} with')
+
 # ------------------------------------------------------------------ reliability check: is a planned attack made at all?
 # Everything above scores attacks that were MADE. A planned slot can also be missed, so the miss rate is
 # reported here, by how many attacks the account has in the rating window. NO discount is fitted from it.
@@ -622,6 +739,25 @@ if EXPORT:
 RATING = {{ priorVariance: {HP[0]}, driftPer30Days: {HP[1]}, thUpgradeVariance: {HP[2]}, regularWarWeight: {HP[3]}, newcomerPenalty: {NEWCOMER[0]}, newcomerFadeAttacks: {NEWCOMER[1]} }}
 FAIL_STARS = {{ upToTwo: {fail(fails.up <= 2)}, threeOrMore: {fail(fails.up >= 3)} }}
 UNKNOWN_LEAGUE_STRENGTH = {unknown}""")
+    if rk is not None:
+        # Ranked's own terms, fitted on every Ranked attack on top of the base just exported. A league
+        # band without attacks takes the band below it: the Legend leagues only get harder.
+        _, gamma_all = ranked_z(float('inf'))
+        rg = dict(zip(rank_names, (round(float(x), 4) for x in gamma_all)))
+        n_band = dict(zip(rank_names, _RR.sum(axis=0)))
+        level_vals, prev = [], 0.0
+        for name, lo, hi in RANK_BANDS:
+            v = rg[f'rank {name}'] if n_band[f'rank {name}'] > 0 else prev
+            level_vals.append((lo, hi, v))
+            prev = v
+        levels = [f'[{lo}, {hi}, {v}]' for lo, hi, v in level_vals]
+        print(f"""export const RANKED = {{
+  weight: {W_RANK},
+  levels: [{', '.join(levels)}] as const, // [from tier, to tier, logit] per league band
+  hitDown: {rg['rank hit down']},
+  up1: {rg['rank up 1']},
+  up2Plus: {rg['rank up 2+']},
+}} as const;""")
     print('\nparity fixtures for attackModel.test.ts (baseLogit):')
     for args in [(17, 17, 32, True), (15, 17, 29, True), (18, 17, 34, True), (12, 15, 20, False, True, True), (16, 17, 31, False, False, False, True), (10, 14, 12, True), (19, 19, 34, True), (19, 18, 35, False),
                  (18, 18, 33, True, False, False, False, 0.45, 0.0), (17, 18, 32, False, False, True, False, -0.3, 0.25)]:
@@ -638,3 +774,17 @@ UNKNOWN_LEAGUE_STRENGTH = {unknown}""")
     both = pd.concat([hist.assign(z=[1.2, 0.4, 1.8, 0.9, 1.5]), alt.assign(z=[0.7, 1.1, 0.2])]).sort_values('t', kind='stable').reset_index(drop=True)
     preds, mu, var = run_filter(both, both.z.values, *HP, newcomer=NEWCOMER)
     print(f'parity fixture (rateAccounts, two accounts of one player): mean #X {mu["#X"]}, variance #X {var["#X"]}, mean #Y {mu["#Y"]}, variance #Y {var["#Y"]}')
+    if rk is not None:
+        # Ranked: rankedLogit parity, and the filter on the synthetic history with Ranked attacks in it
+        def rank_fixture(ath, dth, tier):
+            d = pd.DataFrame([{'up': dth - ath, 'attacker_th': ath, 'kind': 'ranked', 'label': 'fresh', 'nth': 0, 'lp': league_strength(ath, tier),
+                               'imputed': False, 'league_th': ath, 'base_rank': 0.0, 'map_gap': 0.0, 'tier': tier}])
+            level = next(v for lo, hi, v in level_vals if lo <= tier <= hi)
+            r = rank_design(d)[0][0]
+            return round(float((design(d)[0] @ beta)[0] + level + r[len(RANK_BANDS):] @ gamma_all[len(RANK_BANDS):]), 4)
+        print('parity fixtures for attackModel.test.ts (rankedLogit):')
+        for args in [(17, 18, 32), (19, 19, 35), (18, 17, 34), (16, 16, 29), (19, 19, 36)]:
+            print(f'  {args} → {rank_fixture(*args)}')
+        hist_r = hist.assign(kind=['regular', 'ranked', 'cwl', 'ranked', 'cwl'])
+        preds, mu, var = run_filter(hist_r, np.array([1.2, 0.4, 1.8, 0.9, 1.5]), *HP, W_RANK, newcomer=NEWCOMER)
+        print(f'parity fixture (stepRating with Ranked attacks): predicted {[float(p) for p in preds]}, mean {mu["#X"]}, variance {var["#X"]}')
