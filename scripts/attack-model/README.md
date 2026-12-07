@@ -13,6 +13,7 @@ All data stays in `/data/` (git-ignored): it is prod player data and must never 
 | `attacks.csv` | `export_attacks.sql` against a **restored** prod dump (never against prod itself); includes each attack's map positions, for base strength |
 | `misses.csv` | `export_misses.sql`, the same way: every real missed attack (not unused attacks in wars that ended 100%), for the reliability check |
 | `league_weeks.csv` | `export_league_weeks.sql`, the same way: the Ranked weeks the app keeps (`ranked_league_weeks`, migration 050) |
+| `ranked.csv` | `export_ranked.sql`, the same way: the stored Ranked attacks (`ranked_attacks`, migration 049), opponent TH corrected (migration 054) |
 | `players.json`, `warlogs.json` | `fetch.mjs` — the CoC API's league history (~5 weeks), current profiles, war logs |
 | `th_by_league-<date>.json` | ClashSpot's players-per-league chart per TH (`data/clashspot/`; see below) |
 
@@ -25,6 +26,8 @@ only when it is older than THAT account's first known week.
 
 ```bash
 # 1. restore a prod dump into a scratch database in the local Supabase container
+#    (or skip this and export from the local dev database, `-d postgres`, if it has been synced
+#    alongside prod: the 2026-12-06 fit did, after checking its wars matched the last prod snapshot)
 docker exec supabase_db_clan-management psql -U postgres -c "CREATE DATABASE prod_snapshot_<date>"
 #    custom-format dump (.dump):
 docker exec -i supabase_db_clan-management pg_restore -U postgres -d prod_snapshot_<date> --no-owner --no-privileges < data/prod-dumps/<dump>.dump
@@ -33,7 +36,7 @@ docker exec -i supabase_db_clan-management psql -U postgres -d prod_snapshot_<da
 
 # 2. export the attacks and fetch what the database does not keep
 D=data/calibration/<date> && mkdir -p $D
-for f in attacks misses league_weeks; do
+for f in attacks misses league_weeks ranked; do
   docker exec -i supabase_db_clan-management psql -U postgres -d prod_snapshot_<date> -At < scripts/attack-model/export_$f.sql > $D/$f.csv
 done
 node scripts/attack-model/fetch.mjs .env.local $D/attacks.csv $D
@@ -118,8 +121,12 @@ parity fixtures for `attackModel.test.ts`. Paste both, then run
   `model.py` builds those weeks from `players.json`'s league history, with each week booked to the TH
   held for most of that week's attacks. The app reads them from `ranked_league_weeks` (migration 050), which a sync step keeps
   from the same API.
-- Ranked attacks are being collected in `ranked_attacks` (migration 049) for a future fit. Nothing
-  here uses them yet.
+- **Ranked attacks as rating evidence** (`ranked.csv`; the section after the newcomer tuning). Ranked's own
+  terms (a level per league band, a hit-up adjustment) are fitted on top of the war base as an offset,
+  with only data before each period; the Ranked attacks then enter the windowed rating at weight
+  `w_rank` (the fifth rating setting), tuned on dev and scored once on test, on WAR attacks only. `--export`
+  prints `RANKED` for `attackModel.ts` and parity fixtures for `rankedLogit` and the filter. 2026-12-06
+  (local data): dev picked 0.35, test 0.3883 → 0.3798, CWL 0.3961 → 0.3867.
 
 ## Caveats
 

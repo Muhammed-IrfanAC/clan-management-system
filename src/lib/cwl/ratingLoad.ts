@@ -1,12 +1,13 @@
 /**
- * Attack-model ratings (attackModel.ts) for a set of accounts, from their stored war attacks.
- * Server-only.
+ * Attack-model ratings (attackModel.ts) for a set of accounts, from their stored war attacks and,
+ * at a lower weight, their stored Ranked attacks (attackModel RANKED). Server-only.
  *
  * A rating learns from an account's whole war history, with every attack labelled as the model was
  * fitted. The label of one attack depends on every earlier attack on that base in that war, other
  * accounts' included, so the family's attacks over RATING_WINDOW_DAYS are read from both war tables —
  * with each war's map (the opponent lineup and our members' positions), which is how the model knows
- * how strong the base an attack hit was.
+ * how strong the base an attack hit was. The Ranked attacks of the same window are read alongside; they
+ * feed the rating only, never the war record (`records`) the pages show.
  * The pages are read in parallel, and the read is cached for CACHE_MS, so the planner page, its other
  * clans and the Discord lineup post all reuse one read. Ratings themselves are computed per call: they
  * are cheap, and each caller supplies its accounts' current league and TH, the stand-in for attacks
@@ -16,7 +17,7 @@
  * in ratingSnapshot.ts), which this computes as of 06:00 UTC.
  */
 import { supabase } from '@/lib/supabase';
-import { carriedStanding, CARRY_WEEKS, rateAccounts, ratedHistory, warPositions, type AccountRating, type StoredAttack, type WarPositions, type WeekStanding } from './attackModel';
+import { carriedStanding, CARRY_WEEKS, rankedHistory, rateAccounts, ratedHistory, warPositions, type AccountRating, type StoredAttack, type StoredRankedAttack, type WarPositions, type WeekStanding } from './attackModel';
 import { LEAGUE_TIER_ID_BASE, normalizeLeagueTier } from './leagues';
 import type { AttackRecord } from './familyStrength';
 
@@ -38,9 +39,12 @@ interface AttackHistory {
   excludedWars: Set<string>;
   /** Each war's map, by round id (attackModel `warPositions`). */
   positions: Map<string, WarPositions>;
+  /** The family's Ranked attacks (`ranked_attacks`), which the rating also learns from (attackModel RANKED). */
+  ranked: (StoredRankedAttack & { first_seen_at: string })[];
 }
 
-let cache: { at: number; history: Promise<AttackHistory> } | null = null;
+/** The cached read, and the earliest attack time (ms) it covers. */
+let cache: { at: number; since: number; history: Promise<AttackHistory> } | null = null;
 
 /** A linked account: who owns it, and its league and TH now. */
 interface LinkedAccount {
@@ -112,6 +116,37 @@ async function readTable(table: 'war_attacks' | 'cwl_war_attacks', since: string
   });
 }
 
+/** Every stored Ranked attack made since `since`, paged like the war tables. */
+async function readRanked(since: string): Promise<(StoredRankedAttack & { first_seen_at: string; opponent_tag: string })[]> {
+  const page = (from: number, count = false) =>
+    supabase
+      .from('ranked_attacks')
+      .select('player_tag, battle_at, opponent_tag, attacker_th, opponent_th, attacker_league_tier_id, stars, first_seen_at', count ? { count: 'exact' } : undefined)
+      .gte('battle_at', since)
+      .order('player_tag')
+      .order('battle_at')
+      .order('opponent_tag')
+      .range(from, from + PAGE - 1);
+  const first = await page(0, true);
+  if (first.error) throw first.error;
+  type Row = StoredRankedAttack & { first_seen_at: string; opponent_tag: string };
+  const rows = [...((first.data as unknown as Row[]) || [])];
+  const rest: ReturnType<typeof page>[] = [];
+  for (let from = PAGE; from < (first.count ?? 0); from += PAGE) rest.push(page(from));
+  for (const res of await Promise.all(rest)) {
+    if (res.error) throw res.error;
+    rows.push(...((res.data as unknown as Row[]) || []));
+  }
+  // A row inserted between the pages can shift across a page boundary and be read twice.
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    const key = `${r.player_tag}|${r.battle_at}|${r.opponent_tag}`; // the table's primary key
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /** Round ids per request: a uuid list in the URL, kept well under PostgREST's URL limit. */
 const ROUND_CHUNK = 100;
 
@@ -147,14 +182,13 @@ async function readPositions(
   return out;
 }
 
-async function readHistory(): Promise<AttackHistory> {
-  // A day more than the window: ratings are computed as of the day's 06:00 (ratingSnapshot.ts), up to a
-  // day before now, and their window ends RATING_WINDOW_DAYS before that.
-  const since = new Date(Date.now() - (RATING_WINDOW_DAYS + 1) * 86_400_000).toISOString();
-  const [regular, cwl, modified] = await Promise.all([
+async function readHistory(sinceMs: number): Promise<AttackHistory> {
+  const since = new Date(sinceMs).toISOString();
+  const [regular, cwl, modified, ranked] = await Promise.all([
     readTable('war_attacks', since),
     readTable('cwl_war_attacks', since),
     supabase.from('war_rounds').select('id').not('battle_modifier', 'is', null).neq('battle_modifier', 'none'),
+    readRanked(since),
   ]);
   if (modified.error) throw modified.error;
   const ids = (rows: StoredAttack[]) => [...new Set(rows.map((r) => r.round_id))];
@@ -167,13 +201,21 @@ async function readHistory(): Promise<AttackHistory> {
     cwl,
     excludedWars: new Set(((modified.data as { id: string }[]) || []).map((r) => r.id)),
     positions: new Map([...regularMaps, ...cwlMaps]),
+    ranked,
   };
 }
 
-/** The family's attack history, read at `freshAfter` or later (a cached read from before it is not reused). */
-function history(freshAfter = 0): Promise<AttackHistory> {
-  if (!cache || Date.now() - cache.at > CACHE_MS || cache.at < freshAfter) {
-    const entry = { at: Date.now(), history: readHistory() };
+/**
+ * The family's attack history for ratings as of `asOf`, read at `asOf` or later (a cached read from
+ * before it is not reused). It reaches a day further back than the window: ratings are computed as of a
+ * day's 06:00 (ratingSnapshot.ts), and the Strength history recomputes past days too.
+ */
+function history(asOf: number): Promise<AttackHistory> {
+  const since = Math.min(asOf, Date.now()) - (RATING_WINDOW_DAYS + 1) * 86_400_000;
+  if (!cache || Date.now() - cache.at > CACHE_MS || cache.at < Math.min(asOf, Date.now()) || cache.since > since) {
+    // A wider read than the cached one keeps reaching as far back as both, so a backfill of several
+    // past days in one pass reads the tables once.
+    const entry = { at: Date.now(), since: Math.min(since, cache?.since ?? since), history: readHistory(Math.min(since, cache?.since ?? since)) };
     // A failed read is not cached: the next caller tries again.
     entry.history.catch(() => {
       if (cache === entry) cache = null;
@@ -192,7 +234,7 @@ export interface LeagueCarry {
 }
 
 /** Each account's kept Ranked weeks (ranked_league_weeks) since `sinceMs`, as WeekStanding rows. */
-async function loadLeagueWeeks(tags: readonly string[], sinceMs: number): Promise<Map<string, WeekStanding[]>> {
+export async function loadLeagueWeeks(tags: readonly string[], sinceMs: number): Promise<Map<string, WeekStanding[]>> {
   const out = new Map<string, WeekStanding[]>();
   type Row = { player_tag: string; league_season_id: number; league_tier_id: number; th_level: number | null };
   for (let from = 0; ; from += PAGE) {
@@ -251,7 +293,7 @@ export async function loadAccountHistory(
   const rated = new Set([...tags, ...siblings.map((a) => a.playerTag)]);
   // Weeks for the window's attacks, and the CARRY_WEEKS before the oldest of them.
   const weeksSince = asOf - (RATING_WINDOW_DAYS + 7 * (CARRY_WEEKS + 1)) * 86_400_000;
-  const [{ regular, cwl, excludedWars, positions }, weeks] = await Promise.all([history(asOf), loadLeagueWeeks([...rated], weeksSince)]);
+  const [{ regular, cwl, excludedWars, positions, ranked }, weeks] = await Promise.all([history(asOf), loadLeagueWeeks([...rated], weeksSince)]);
   const withSiblings = ratedHistory({
     regular,
     cwl,
@@ -279,6 +321,19 @@ export async function loadAccountHistory(
     const c = carriedStanding(a.thLevel, a.leagueTier, weeks.get(a.playerTag), asOf);
     if (c.from) carries.set(a.playerTag, { strength: c.strength, from: c.from });
   }
-  const ratings = new Map([...rateAccounts(withSiblings, personOf)].filter(([tag]) => tagSet.has(tag)));
+  // Ranked attacks count towards the rating (attackModel RANKED) but not towards the war record above.
+  // As for war attacks, only what had been seen by `asOf` (a Ranked attack is first seen within minutes).
+  const rankedRows = rankedHistory({ ranked: ranked.filter((r) => rated.has(r.player_tag) && Date.parse(r.first_seen_at) < asOf), weeks })
+    .filter((a) => a.at >= windowStart && a.at < asOf);
+  // The Ranked record beside the war one (the Strength page shows it; the rating weighs it, see RANKED).
+  for (const a of rankedRows) {
+    if (!tagSet.has(a.attackerTag)) continue;
+    const r = records.get(a.attackerTag) ?? { attacks: 0, triples: 0, cwlAttacks: 0, cwlTriples: 0 };
+    r.rankedAttacks = (r.rankedAttacks ?? 0) + 1;
+    if (a.tripled) r.rankedTriples = (r.rankedTriples ?? 0) + 1;
+    else r.rankedTriples ??= 0;
+    records.set(a.attackerTag, r);
+  }
+  const ratings = new Map([...rateAccounts([...withSiblings, ...rankedRows], personOf)].filter(([tag]) => tagSet.has(tag)));
   return { ratings, records, carries };
 }

@@ -5,6 +5,7 @@ import { buildPlannerInput } from './plannerInput';
 import { planSeason } from './planner';
 import { renderLineupPost } from './nextLineupPost';
 import { lineupSwaps } from './swaps';
+import { nextWarGroups } from './attackGroups';
 
 /**
  * The DB/send half of the "next war lineup" Discord post (`nextLineupPost.ts` is the pure renderer).
@@ -39,12 +40,16 @@ async function build(seasonId: string, clanId: string, ping: boolean) {
   if (clanErr) throw clanErr;
   if (scErr) throw scErr;
 
-  const plan = planSeason(buildPlannerInput(data));
+  const input = buildPlannerInput(data);
+  const plan = planSeason(input);
   const next = plan.rounds[0];
   const stored = sc as { lineup_message_id: string | null; lineup_message_round: number | null };
   if (!next) return { roundNumber: null, message: null, existingId: null };
 
   const mentionIds = await discordIdsForAccountTags(next.lineup.map((s) => s.playerTag));
+  const mentionOf = new Map(next.lineup.map((s, i) => [s.playerTag, mentionIds[i]] as const));
+  // A clan on attack groups gets the lineup arranged by group — the same groups the page shows.
+  const groups = data.targeting === 'groups' ? nextWarGroups(input, plan) : null;
   const opponent = data.rounds.find((r) => r.round_number === next.roundNumber)?.opponent_name ?? null;
   const message = renderLineupPost({
     clanName: (clan as { display_name: string }).display_name,
@@ -62,6 +67,13 @@ async function build(seasonId: string, clanId: string, ping: boolean) {
     })),
     bench: next.bench.map((b) => b.name),
     ping,
+    groups: groups?.groups.map((g) => ({
+      label: g.label,
+      baseFrom: g.baseFrom,
+      baseTo: g.baseTo,
+      enemyThs: g.enemyThs,
+      members: g.members.map((m) => ({ name: m.name, thLevel: m.thLevel, mentionId: mentionOf.get(m.playerTag) ?? null })),
+    })),
     swaps: (() => {
       const s = lineupSwaps({ planned: next.lineup, nextRoundNumber: next.roundNumber, rounds: data.rounds, members: data.members });
       return { fromRound: s.fromRound, fromCurrentPrep: s.fromCurrentPrep, out: s.out.map((x) => x.name), in: s.in.map((x) => x.name) };

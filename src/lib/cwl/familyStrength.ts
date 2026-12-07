@@ -116,10 +116,14 @@ export interface StrengthFields {
 
 /** What an account actually did in the attacks its rating learned from. */
 export interface AttackRecord {
+  /** Every war attack, regular and CWL. */
   attacks: number;
   triples: number;
   cwlAttacks: number;
   cwlTriples: number;
+  /** Ranked attacks in the same window (attackModel RANKED); absent in snapshots stored before 055. */
+  rankedAttacks?: number;
+  rankedTriples?: number;
 }
 
 /** One row of the family ranking as the Strength page shows it (built by familyStrengthLoad.ts). */

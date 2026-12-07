@@ -85,4 +85,90 @@ describe('renderLineupPost', () => {
     const none = renderLineupPost(input({ swaps: { fromRound: null, fromCurrentPrep: false, out: [], in: [] } })).embeds![0].fields!;
     expect(none.some((f) => f.name.includes('Out') || f.name.startsWith('Changes'))).toBe(false);
   });
+
+  describe('attack groups', () => {
+    const groups = [
+      {
+        label: 'A', baseFrom: 1, baseTo: 5, enemyThs: [19, 19, 19, 18, 18],
+        members: [
+          { name: 'Alpha', thLevel: 19, mentionId: '111111111111111111' },
+          { name: '*Bob*', thLevel: 18, mentionId: null },
+        ],
+      },
+      {
+        label: 'B', baseFrom: 6, baseTo: 10, enemyThs: [18, 18, 18, 18, 18],
+        members: [{ name: 'Bravo', thLevel: 18, mentionId: '222222222222222222' }],
+      },
+    ];
+    const lineup = [
+      { mapPosition: 1, name: 'Alpha', thLevel: 19, enemyTh: 19, mentionId: '111111111111111111' },
+      { mapPosition: 2, name: '*Bob*', thLevel: 18, enemyTh: 19, mentionId: null },
+      { mapPosition: 3, name: 'Bravo', thLevel: 18, enemyTh: 19, mentionId: '222222222222222222' },
+    ];
+
+    it('lists one field per group with the bases it shares, instead of the mirror table', () => {
+      const embed = renderLineupPost(input({ lineup, warSize: 3, groups })).embeds![0];
+      expect(embed.fields!.map((f) => f.name)).toEqual(['A · bases 1–5 · TH18–19', 'B · bases 6–10 · TH18']);
+      expect(embed.fields![0].value).toContain('Alpha');
+      expect(embed.fields![0].value).toContain('TH19');
+      expect(embed.fields!.some((f) => f.name.startsWith('Lineup'))).toBe(false);
+      expect(JSON.stringify(embed.fields)).not.toContain('→');
+    });
+
+    it('carries only the groupings: no description, bench, swap list or footer', () => {
+      const swaps = { fromRound: 2, fromCurrentPrep: false, out: ['Zed'], in: ['Bravo'] };
+      const embed = renderLineupPost(input({ lineup, warSize: 5, groups, swaps })).embeds![0];
+      expect(embed.title).toBe('War 3 attack groups vs Red Giant');
+      expect(embed.fields!.map((f) => f.name)).toEqual(['A · bases 1–5 · TH18–19', 'B · bases 6–10 · TH18']);
+      expect(embed.description).toBeUndefined();
+      expect(embed.footer).toBeUndefined();
+      expect(JSON.stringify(embed)).not.toContain('Charlie');
+    });
+
+    it('pings each group on its own line, naming members without a linked Discord', () => {
+      const msg = renderLineupPost(input({ lineup, warSize: 3, groups }));
+      const lines = msg.content!.split('\n');
+      expect(lines[1]).toBe('**A** · bases 1–5: <@111111111111111111> \\*Bob\\*');
+      expect(lines[2]).toBe('**B** · bases 6–10: <@222222222222222222>');
+      expect(msg.allowed_mentions!.users).toEqual(['111111111111111111', '222222222222222222']);
+    });
+
+    it('names the account beside the mention when one person has two accounts in the lineup', () => {
+      const two = [
+        { ...groups[0], members: [{ name: 'Main', thLevel: 19, mentionId: '111111111111111111' }] },
+        { ...groups[1], members: [{ name: 'Alt', thLevel: 18, mentionId: '111111111111111111' }] },
+      ];
+      const twoLineup = [
+        { mapPosition: 1, name: 'Main', thLevel: 19, enemyTh: 19, mentionId: '111111111111111111' },
+        { mapPosition: 2, name: 'Alt', thLevel: 18, enemyTh: 19, mentionId: '111111111111111111' },
+      ];
+      const msg = renderLineupPost(input({ lineup: twoLineup, groups: two }));
+      expect(msg.content).toContain('<@111111111111111111> (Main)');
+      expect(msg.content).toContain('<@111111111111111111> (Alt)');
+      expect(msg.allowed_mentions!.users).toEqual(['111111111111111111']);
+    });
+
+    it('pings nobody when ping is off, and still shows the groups', () => {
+      const msg = renderLineupPost(input({ lineup, warSize: 3, groups, ping: false }));
+      expect(msg.content).not.toContain('<@');
+      expect(msg.content!.split('\n')).toHaveLength(1);
+      expect(msg.embeds![0].fields![0].name).toMatch(/^A · bases 1–5/);
+    });
+
+    it('falls back to one flat ping when the group lines would not fit a message', () => {
+      const big = Array.from({ length: 6 }, (_, g) => ({
+        label: String.fromCharCode(65 + g), baseFrom: g * 5 + 1, baseTo: g * 5 + 5, enemyThs: [18, 18, 18, 18, 18],
+        // Everyone is the same person's account, so every mention carries a long name.
+        members: Array.from({ length: 5 }, (_, i) => ({ name: `A very long account name number ${g}-${i} ${'x'.repeat(40)}`, thLevel: 18, mentionId: '111111111111111111' })),
+      }));
+      const bigLineup = big.flatMap((g, gi) => g.members.map((m, i) => ({ mapPosition: gi * 5 + i + 1, name: m.name, thLevel: 18, enemyTh: 18, mentionId: m.mentionId })));
+      const msg = renderLineupPost(input({ lineup: bigLineup, warSize: 30, groups: big }));
+      expect(msg.content!.length).toBeLessThanOrEqual(2000);
+      expect(msg.content).toContain("You're up: <@111111111111111111>");
+    });
+
+    it('is the mirror post when no groups are given', () => {
+      expect(renderLineupPost(input({ groups: [] }))).toEqual(renderLineupPost(input()));
+    });
+  });
 });

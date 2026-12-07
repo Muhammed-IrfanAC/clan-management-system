@@ -13,9 +13,11 @@ import type { CWLSeason } from '@/types/database';
 import type { RosterAccount, SourceGroupClan } from '@/lib/cwl/plannerInput';
 import type { ObservedLineup } from '@/lib/cwl/warOrder';
 import type { FamilyRanking } from '@/lib/cwl/familyStrength';
+import type { Targeting } from '@/lib/cwl/attackGroups';
 import type { FlagRow, OverrideRow, PlannerData, PlannerMember, PlannerRound } from '@/lib/cwl/plannerLoad';
 
 import type { LineupPostPreview } from '@/lib/cwl/nextLineupPostNotify';
+import type { IngamePreview } from '@/lib/cwl/ingamePostNotify';
 
 export type { FlagRow, OverrideRow, PlannerMember, PlannerRound };
 
@@ -43,24 +45,35 @@ interface PlannerState {
   ranking: FamilyRanking | undefined;
   /** The 06:00 UTC (ISO) the roster's ratings describe; they are taken once a day (ratingSnapshot.ts). */
   ratingsAsOf: string | null;
+  /** How the clan assigns targets this season: mirror hits or groups of five (attackGroups.ts). */
+  targeting: Targeting;
 
   loading: boolean;
+  savingTargeting: boolean;
   savingOverrideKey: string | null; // `${round}:${tag}`
   savingFlagTag: string | null;
   toast: PlannerToast;
   lineupPreview: LineupPostPreview | null;
   loadingLineupPreview: boolean;
   postingLineup: boolean;
+  ingamePreview: IngamePreview | null;
+  loadingIngamePreview: boolean;
+  postingIngame: boolean;
 
   setToast: (t: PlannerToast) => void;
   loadSeasons: () => Promise<void>;
   load: (seasonId: string, clanId: string) => Promise<void>;
   setOverride: (roundNumber: number, playerTag: string, mode: 'in' | 'out' | null) => Promise<void>;
   setFlag: (playerTag: string, flag: 'banned' | 'rule_breaker', on: boolean) => Promise<void>;
+  setTargeting: (targeting: Targeting) => Promise<void>;
   loadLineupPreview: (ping: boolean) => Promise<void>;
   clearLineupPreview: () => void;
   /** Resolves true when Discord accepted the post. */
   postLineup: (ping: boolean) => Promise<boolean>;
+  loadIngamePreview: (limit: number) => Promise<void>;
+  clearIngamePreview: () => void;
+  /** Resolves true when Discord accepted every message. */
+  postIngame: (limit: number) => Promise<boolean>;
 }
 
 async function getJson(url: string) {
@@ -70,7 +83,7 @@ async function getJson(url: string) {
   return data;
 }
 
-async function send(url: string, method: 'POST' | 'DELETE', body: unknown) {
+async function send(url: string, method: 'POST' | 'DELETE' | 'PATCH', body: unknown) {
   const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Request failed');
@@ -92,13 +105,18 @@ export const useCwlPlannerStore = create<PlannerState>((set, get) => ({
   lineupHistory: [],
   ranking: undefined,
   ratingsAsOf: null,
+  targeting: 'mirror',
   loading: true,
+  savingTargeting: false,
   savingOverrideKey: null,
   savingFlagTag: null,
   toast: null,
   lineupPreview: null,
   loadingLineupPreview: false,
   postingLineup: false,
+  ingamePreview: null,
+  loadingIngamePreview: false,
+  postingIngame: false,
 
   setToast: (toast) => set({ toast }),
 
@@ -158,6 +176,20 @@ export const useCwlPlannerStore = create<PlannerState>((set, get) => ({
     }
   },
 
+  setTargeting: async (targeting) => {
+    const { seasonId, clanId } = get();
+    if (!seasonId || !clanId || get().targeting === targeting) return;
+    set({ savingTargeting: true });
+    try {
+      const data = await send(`/api/cwl/seasons/${seasonId}/targeting`, 'PATCH', { clanId, targeting });
+      set({ targeting: data.targeting });
+    } catch (err) {
+      set({ toast: { message: err instanceof Error ? err.message : 'Could not change how targets are assigned', type: 'error' } });
+    } finally {
+      set({ savingTargeting: false });
+    }
+  },
+
   loadLineupPreview: async (ping) => {
     const { seasonId, clanId } = get();
     if (!seasonId || !clanId) return;
@@ -187,6 +219,38 @@ export const useCwlPlannerStore = create<PlannerState>((set, get) => ({
       return false;
     } finally {
       set({ postingLineup: false });
+    }
+  },
+
+  loadIngamePreview: async (limit) => {
+    const { seasonId, clanId } = get();
+    if (!seasonId || !clanId) return;
+    set({ loadingIngamePreview: true });
+    try {
+      const { preview } = await getJson(`/api/cwl/seasons/${seasonId}/post-ingame?clanId=${clanId}&limit=${limit}`);
+      set({ ingamePreview: preview });
+    } catch (err) {
+      set({ toast: { message: err instanceof Error ? err.message : 'Could not build the in-game messages', type: 'error' } });
+    } finally {
+      set({ loadingIngamePreview: false });
+    }
+  },
+
+  clearIngamePreview: () => set({ ingamePreview: null }),
+
+  postIngame: async (limit) => {
+    const { seasonId, clanId } = get();
+    if (!seasonId || !clanId) return false;
+    set({ postingIngame: true });
+    try {
+      const { total, roundNumber } = await send(`/api/cwl/seasons/${seasonId}/post-ingame`, 'POST', { clanId, limit });
+      set({ toast: { message: `War ${roundNumber}: ${total} in-game messages posted to the leadership channel`, type: 'success' } });
+      return true;
+    } catch (err) {
+      set({ toast: { message: err instanceof Error ? err.message : 'Posting failed', type: 'error' } });
+      return false;
+    } finally {
+      set({ postingIngame: false });
     }
   },
 }));

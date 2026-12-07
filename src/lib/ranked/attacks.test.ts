@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { rankedAttackRows } from './attacks';
+import { OVER_CAP_REFRESH_MS, REFRESH_AFTER_MS, rankedAttackRows, rankedRefreshAfterMs } from './attacks';
 import type { CoCBattle } from '@/lib/coc-api';
 
 // Ranked weeks start Monday 05:00 UTC; Mon 2 Nov 2026 05:00 is one.
@@ -18,7 +18,7 @@ describe('rankedAttackRows', () => {
       battle({ battleType: 'homeVillage', opponentPlayerTag: '#MP' }), // multiplayer
     ], NOW);
     expect(rows).toEqual([{
-      player_tag: '#A', battle_at: '2026-11-03T12:00:00.000Z', opponent_tag: '#OPP', opponent_name: 'opp', opponent_th: 17,
+      player_tag: '#A', battle_at: '2026-11-03T12:00:00.000Z', opponent_tag: '#OPP', opponent_name: 'opp', opponent_th_api: 17,
       attacker_th: 16, attacker_league_tier_id: 105000031, stars: 3, destruction: 100, duration_seconds: 115, army_share_code: 'h0e8',
     }]);
   });
@@ -34,5 +34,20 @@ describe('rankedAttackRows', () => {
 
   it('skips a battle without a readable timestamp', () => {
     expect(rankedAttackRows(account, [battle({ battleTimestamp: 'garbage' })], NOW)).toEqual([]);
+  });
+
+  it('stores the log\'s opponent TH raw: the table adds the missing level (migration 054)', () => {
+    const [row] = rankedAttackRows(account, [battle({ opponentTownHallLevel: 18 })], NOW);
+    expect(row.opponent_th_api).toBe(18);
+    expect(row).not.toHaveProperty('opponent_th');
+  });
+});
+
+describe('rankedRefreshAfterMs', () => {
+  it('re-reads every 30 minutes only where a week can overflow the 16 Ranked attacks the log keeps', () => {
+    expect(rankedRefreshAfterMs(105000030)).toBe(REFRESH_AFTER_MS); // Dragon 30: 14 a week
+    expect(rankedRefreshAfterMs(105000031)).toBe(OVER_CAP_REFRESH_MS); // Electro 31: 18
+    expect(rankedRefreshAfterMs(105000036)).toBe(OVER_CAP_REFRESH_MS); // Legend I
+    expect(rankedRefreshAfterMs(null)).toBe(REFRESH_AFTER_MS);
   });
 });

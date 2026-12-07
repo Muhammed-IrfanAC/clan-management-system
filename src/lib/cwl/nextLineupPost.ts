@@ -7,6 +7,12 @@
  * people they play is the point of the post. Expected stars are deliberately left out: they are the
  * planner's working, not something a player needs, and a number next to a name reads as a verdict.
  *
+ * A clan that assigns targets in ATTACK GROUPS (attackGroups.ts) gets the groupings and nothing else:
+ * one embed field per group naming the enemy bases it shares (no bench, swap list or explanation —
+ * leadership explains the rule in game), and — when pinging — one content line per group, so the notification itself tells a player which bases are
+ * theirs. A person with two accounts in the lineup has the account named beside their mention, since
+ * the mention alone cannot say which of them is in which group.
+ *
  * Pure, so the preview the dashboard shows is byte-for-byte what gets posted.
  */
 import type { DiscordEmbedField, DiscordMessage } from '@/lib/discord/types';
@@ -15,6 +21,8 @@ const COLOR_OK = 0x22c55e;
 const COLOR_WARN = 0xf59e0b;
 const FIELD_LIMIT = 1024;
 const NAME_WIDTH = 16;
+/** Discord's limit on a message's plain content. */
+const CONTENT_LIMIT = 2000;
 
 export interface LineupPostSlot {
   mapPosition: number;
@@ -24,6 +32,16 @@ export interface LineupPostSlot {
   enemyTh: number | null;
   /** Discord id to ping, or null to name them without a ping. */
   mentionId: string | null;
+}
+
+/** One attack group: the enemy bases it shares and who is in it (attackGroups.ts). */
+export interface LineupPostGroup {
+  label: string;
+  /** Enemy map numbers, 1-based and inclusive. */
+  baseFrom: number;
+  baseTo: number;
+  enemyThs: number[];
+  members: { name: string; thLevel: number; mentionId: string | null }[];
 }
 
 export interface LineupPostInput {
@@ -42,6 +60,11 @@ export interface LineupPostInput {
    * there is no lineup to swap from yet; then nothing is appended.
    */
   swaps?: { fromRound: number | null; fromCurrentPrep: boolean; out: string[]; in: string[] };
+  /**
+   * The lineup arranged in attack groups, for a clan that does not hit mirror. Absent or empty = the
+   * mirror post.
+   */
+  groups?: LineupPostGroup[];
 }
 
 /** Strip the characters that would break a code fence or a mention. */
@@ -81,6 +104,39 @@ function fencedFields(title: string, lines: string[]): DiscordEmbedField[] {
   return [];
 }
 
+/** "TH19" for a block of one town hall, "TH17–19" for a mixed one. */
+function thSpan(ths: number[]): string {
+  if (!ths.length) return '';
+  const lo = Math.min(...ths);
+  const hi = Math.max(...ths);
+  return lo === hi ? `TH${hi}` : `TH${lo}–${hi}`;
+}
+
+function basesOf(g: Pick<LineupPostGroup, 'baseFrom' | 'baseTo'>): string {
+  return g.baseFrom === g.baseTo ? `base ${g.baseFrom}` : `bases ${g.baseFrom}–${g.baseTo}`;
+}
+
+/**
+ * One content line per group, each member mentioned (or named, without a linked Discord). Null when
+ * the lines would not fit Discord's content limit, so the caller can fall back to one flat ping.
+ */
+function groupPingLines(head: string, groups: LineupPostGroup[]): string | null {
+  const perPerson = new Map<string, number>();
+  for (const g of groups) for (const m of g.members) if (m.mentionId) perPerson.set(m.mentionId, (perPerson.get(m.mentionId) ?? 0) + 1);
+  const lines = groups
+    .filter((g) => g.members.length > 0)
+    .map((g) => {
+      const who = g.members.map((m) => {
+        if (!m.mentionId) return md(m.name);
+        // Two accounts of one person: the mention alone cannot say which account is in this group.
+        return perPerson.get(m.mentionId)! > 1 ? `<@${m.mentionId}> (${md(m.name)})` : `<@${m.mentionId}>`;
+      });
+      return `**${g.label}** · ${basesOf(g)}: ${who.join(' ')}`;
+    });
+  const content = [head, ...lines].join('\n');
+  return content.length <= CONTENT_LIMIT ? content : null;
+}
+
 export function renderLineupPost(input: LineupPostInput): DiscordMessage {
   const { clanName, seasonLabel, roundNumber, opponentName, enemyKnown, warSize, lineup, bench, ping } = input;
   // Markdown-escaped for the content line; embed titles render no markdown, so they get it plain.
@@ -95,6 +151,32 @@ export function renderLineupPost(input: LineupPostInput): DiscordMessage {
       const target = s.enemyTh != null ? `→ TH${s.enemyTh}` : '';
       return `${pos}  ${padName(s.name)} TH${String(s.thLevel).padStart(2, ' ')}  ${target}`.trimEnd();
     });
+
+  const mentions = ping ? [...new Set(lineup.map((s) => s.mentionId).filter((id): id is string => !!id))] : [];
+  const head = `**${md(clanName)} · CWL ${md(seasonLabel)} · War ${roundNumber}${vs}**`;
+  const flat = [head, mentions.length ? `You're up: ${mentions.map((id) => `<@${id}>`).join(' ')}` : ''].filter(Boolean).join('\n');
+
+  const groups = (input.groups ?? []).filter((g) => g.members.length > 0);
+  if (groups.length > 0) {
+    // Grouped: the groupings and nothing else — no bench, no swap list, no explanation. Leadership
+    // explains the rule in game; a post this long would bury who is in which group. Pinging, the
+    // ping itself says which bases are whose; too long for one message falls back to the flat ping,
+    // and the embed carries the groups either way.
+    return {
+      content: (mentions.length ? groupPingLines(head, groups) : null) ?? flat,
+      allowed_mentions: { parse: [], users: mentions },
+      embeds: [
+        {
+          title: `War ${roundNumber} attack groups${vsPlain}`,
+          color: COLOR_OK,
+          fields: groups.map((g) => ({
+            name: `${g.label} · ${basesOf(g)} · ${thSpan(g.enemyThs)}`,
+            value: '```\n' + g.members.map((m) => `${padName(m.name)} TH${String(m.thLevel).padStart(2, ' ')}`).join('\n') + '\n```',
+          })),
+        },
+      ],
+    };
+  }
 
   const fields: DiscordEmbedField[] = [...fencedFields(`Lineup — ${lineup.length}/${warSize}`, rows)];
   if (bench.length) {
@@ -118,24 +200,15 @@ export function renderLineupPost(input: LineupPostInput): DiscordMessage {
 
   const short = Math.max(0, warSize - lineup.length);
   const description = [
-    enemyKnown
-      ? 'Hit your **mirror** — the enemy base with your number.'
-      : 'Opponent not drawn yet — this lineup is provisional and may change.',
+    enemyKnown ? 'Hit your **mirror** — the enemy base with your number.' : 'Opponent not drawn yet — this lineup is provisional and may change.',
     short ? `⚠️ **${short} short** of a full lineup.` : '',
   ]
     .filter(Boolean)
     .join('\n');
 
-  const mentions = ping ? [...new Set(lineup.map((s) => s.mentionId).filter((id): id is string => !!id))] : [];
-  const content = [
-    `**${md(clanName)} · CWL ${md(seasonLabel)} · War ${roundNumber}${vs}**`,
-    mentions.length ? `You're up: ${mentions.map((id) => `<@${id}>`).join(' ')}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
 
   return {
-    content,
+    content: flat,
     allowed_mentions: { parse: [], users: mentions },
     embeds: [
       {

@@ -170,6 +170,37 @@ describe('planSeason', () => {
     expect(stars(34, 1 / 3)).toBeLessThan(stars(34, 0));
   });
 
+  it('scores a rushed base below a lower TH as that TH, but shows its real TH', () => {
+    const plan = planSeason({
+      warSize: 2,
+      accounts: [acc('a', { thLevel: 18, leagueTier: 33 }), acc('b', { thLevel: 18, leagueTier: 33 })],
+      // A TH19 placed under a TH18 weighs less than that TH18: it plays as a TH18 base.
+      rounds: rounds(1, { enemyLineup: [18, 19] }),
+      futureOpponents: [],
+    });
+    const second = plan.rounds[0].lineup[1];
+    expect(second.enemyTh).toBe(19);
+    expect(second.expectedStars).toBeCloseTo(expectedStars({ ...cwl(18, 18, 33), baseRank: -0.25 }));
+    expect(second.expectedStars).toBeGreaterThan(expectedStars({ ...cwl(18, 19, 33), baseRank: 0 }));
+  });
+
+  it('predicts an account the game places among a lower TH there, and scores it against that mirror', () => {
+    const plan = planSeason({
+      warSize: 3,
+      accounts: [
+        acc('rushed', { thLevel: 17, leagueTier: 32, playsAsTh: 16, warOrder: -1 }),
+        acc('top16', { thLevel: 16, leagueTier: 32, warOrder: 0.5 }),
+        acc('top17', { thLevel: 17, leagueTier: 32, warOrder: 1 }),
+      ],
+      rounds: rounds(1, { enemyLineup: [17, 16, 16] }),
+      futureOpponents: [],
+    });
+    expect(plan.rounds[0].lineup.map((s) => s.playerTag)).toEqual(['top17', 'top16', 'rushed']);
+    const last = plan.rounds[0].lineup[2];
+    expect(last.enemyTh).toBe(16);
+    expect(last.expectedStars).toBeCloseTo(expectedStars({ ...cwl(17, 16, 32), baseRank: -0.25 })); // the lower of two TH16 bases
+  });
+
   it('caps a war that has more forced-in accounts than slots', () => {
     const plan = planSeason({
       warSize: 1,

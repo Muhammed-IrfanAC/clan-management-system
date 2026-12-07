@@ -9,9 +9,12 @@
  *
  * The model:
  *  - Each war is played MIRROR: our base at map position k hits theirs at position k. Our map order
- *    is predicted as TH, then where the game placed each account in past lineups (warOrder.ts —
- *    the API has no war weight), then Ranked tier. Because positions shift whenever the lineup changes,
- *    a round is always evaluated as a whole lineup, never one player at a time.
+ *    is predicted as the TH the game places each account as (a rushed account sits among the TH below),
+ *    then where the game placed it in past lineups (warOrder.ts — the API has no war weight), then
+ *    Ranked tier. Because positions shift whenever the lineup changes,
+ *    a round is always evaluated as a whole lineup, never one player at a time. A clan may instead
+ *    attack in groups of five (attackGroups.ts); that ARRANGES the lineup chosen here and does not
+ *    change who is chosen — re-planning the season on group scores gained under a star.
  *  - Per-attack expectation comes from the attack model (attackModel.ts): the chance of a triple from
  *    the TH levels hit up or down, the attacker's TH and league, the account's own rating learned from
  *    its war history, and how strong the base is for its TH (its place among the opponent's bases of
@@ -34,7 +37,7 @@
  */
 import {
   attackerSkill,
-  baseRanks,
+  mapBases,
   expectedStars,
   leagueTopShare,
   mirrorChance,
@@ -89,6 +92,11 @@ export interface PlannerAccount {
    * accounts of its town hall.
    */
   warOrder?: number | null;
+  /**
+   * The lower TH the game has been placing this account among (warOrder.ts `observedPlaysAs`): a
+   * rushed TH17 placed among the TH16s is predicted there. Null/absent = its own TH.
+   */
+  playsAsTh?: number | null;
 }
 
 export interface PlannerRound {
@@ -206,9 +214,11 @@ export interface SeasonPlan {
 
 // ---------------------------------------------------------------------------------------------
 
-/** An opponent base as the model reads it: its TH and its place among the lineup's bases of that TH. */
+/** An opponent base: its real TH (shown), and as the model reads it, the TH it plays as and its place among the lineup's bases playing as that TH. */
 interface Base {
   th: number;
+  /** attackModel `playedAsThs`: its own TH, or the lowest TH above it on the map. */
+  playsAs: number;
   /** attackModel `baseRank`: +0.5 the strongest base of its TH, −0.5 the weakest. */
   rank: number;
 }
@@ -250,24 +260,30 @@ function modelFor(a: PlannerAccount): Pick<Acc, 'expect' | 'chance'> {
 
 /** Average of a per-base value over the bases a slot may face; a mid base of the account's own TH when unknown. */
 function over(bases: Base[] | null, a: Acc, fn: (th: number, baseRank: number) => number): number {
-  return bases ? bases.reduce((s, b) => s + fn(b.th, b.rank), 0) / bases.length : fn(a.thLevel, 0);
+  return bases ? bases.reduce((s, b) => s + fn(b.playsAs, b.rank), 0) / bases.length : fn(a.thLevel, 0);
 }
 
-/** A lineup's THs in map order as bases, each with its place among the lineup's bases of its TH. */
+/** A lineup's THs in map order as bases, each as the model reads it (attackModel `mapBases`). */
 function basesOf(ths: readonly number[]): Base[] {
-  const ranks = baseRanks(ths);
-  return ths.map((th, i) => ({ th, rank: ranks[i] }));
+  const read = mapBases(ths);
+  return ths.map((th, i) => ({ th, playsAs: read[i].th, rank: read[i].baseRank }));
 }
 
-/** Predicted map order: TH, then observed war order, then Ranked tier, then name/tag for stability. */
+/**
+ * Predicted map order: the TH the game places the account as (its own, or a lower one it is usually
+ * placed among: `playsAsTh`), then observed war order, then TH, then Ranked tier, then name/tag.
+ */
 function byMapOrder(a: Acc, b: Acc): number {
-  if (b.thLevel !== a.thLevel) return b.thLevel - a.thLevel;
+  const pa = a.playsAsTh ?? a.thLevel;
+  const pb = b.playsAsTh ?? b.thLevel;
+  if (pb !== pa) return pb - pa;
   // Within a town hall, the game's own past placements (warOrder.ts) — the only thing that predicts
   // its war-weight order. Accounts it has never placed come after those it has.
   const wa = a.warOrder ?? null;
   const wb = b.warOrder ?? null;
   if ((wa === null) !== (wb === null)) return wa === null ? 1 : -1;
   if (wa !== null && wb !== null && wa !== wb) return wb - wa;
+  if (b.thLevel !== a.thLevel) return b.thLevel - a.thLevel;
   const t = tierOrder(b.leagueTier) - tierOrder(a.leagueTier);
   if (t !== 0) return t;
   const n = a.name.localeCompare(b.name);
