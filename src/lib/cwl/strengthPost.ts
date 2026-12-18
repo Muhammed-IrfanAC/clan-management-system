@@ -9,12 +9,16 @@ import { discordTs } from '@/lib/discord/format';
  * A monospace table, with the name LAST: in-game names are full of emoji, combining marks and other
  * scripts whose width nobody can predict, and any column after one would be pushed out of line.
  *
- * One embed per message, split between lines when the list outgrows Discord's limit (about 100
- * accounts each). It pings nobody.
+ * One embed per message, split between lines when the list outgrows Discord's limit (about 120
+ * accounts each), into as many messages as it takes. It pings nobody.
  */
 
 const COLOR_STRENGTH = 0x22c55e;
-/** Discord allows 4096 characters in an embed description; the rest is room for the intro and fences. */
+/**
+ * Discord allows 4096 characters in an embed description and 6000 over a message's embeds (its API docs,
+ * "Embed Limits"), and rejects the whole message above that. The 2000 of a normal message, or 4000 with
+ * Nitro, apply to `content`, not to embeds. The rest of the 4096 is room for the intro and the fences.
+ */
 const TABLE_LIMIT = 3800;
 
 export interface StrengthPostRow {

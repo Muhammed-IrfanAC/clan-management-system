@@ -8,10 +8,13 @@
  *
  * `cwl_rating_snapshot_days.strength_posted_at` (migration 058) is claimed before sending. The claim is
  * released only when nothing was sent at all: once a first message is out, a retry would repeat it, so
- * a list cut short by a Discord failure stays short for that day. Server-only.
+ * a list cut short by a Discord failure stays short for that day.
+ *
+ * `buildLatestStrengthPost` is the same post on demand, for the `/strength` command. Server-only.
  */
 import { supabase } from '@/lib/supabase';
 import { postDiscordMessage, strengthDestination } from '@/lib/discord';
+import type { DiscordMessage } from '@/lib/discord/types';
 import { RATING_MODEL } from './attackModel';
 import { ratingDay } from './ratingDay';
 import { daysBefore } from './strengthHistory';
@@ -56,6 +59,22 @@ async function loadRows(day: string): Promise<StrengthPostRow[]> {
     before: skillBefore.get(r.player_tag) ?? null,
     away: accounts.get(r.player_tag)?.away ?? false,
   }));
+}
+
+/**
+ * The ranking as it stands now: the latest stored day on the current model, which before a morning's
+ * ratings are in is yesterday's (the post says as of when). Empty when none is stored.
+ */
+export async function buildLatestStrengthPost(): Promise<DiscordMessage[]> {
+  const { data, error } = await supabase
+    .from('cwl_rating_snapshot_days')
+    .select('day, as_of')
+    .eq('model', RATING_MODEL)
+    .order('day', { ascending: false })
+    .limit(1);
+  if (error) throw error;
+  const latest = (data as { day: string; as_of: string }[] | null)?.[0];
+  return latest ? renderStrengthPost({ asOf: latest.as_of, rows: await loadRows(latest.day) }) : [];
 }
 
 async function release(day: string) {

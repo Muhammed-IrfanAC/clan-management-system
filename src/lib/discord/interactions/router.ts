@@ -20,7 +20,7 @@ export type RouterDeps = {
   commands: Map<string, CommandHandler>;
   components: Map<string, ComponentHandler>;
   editReply(applicationId: string, token: string, reply: Reply): Promise<boolean>;
-  /** An extra, ephemeral message to the clicker — how a failed `deferUpdate` is reported. */
+  /** A further message: the rest of a reply in several parts, or (ephemeral) how a failed `deferUpdate` is reported. */
   followUp(applicationId: string, token: string, reply: Reply): Promise<boolean>;
 };
 
@@ -96,14 +96,19 @@ function toResponse(interaction: Interaction, result: HandlerResult, deps: Route
     case 'defer':
       return {
         body: { type: ResponseType.DEFERRED_CHANNEL_MESSAGE, data: result.ephemeral ? { flags: EPHEMERAL } : {} },
-        background: background(interaction, result.work, deps, { content: SOMETHING_WRONG }),
+        background: background(interaction, async () => [await result.work()], deps, { content: SOMETHING_WRONG }),
+      };
+    case 'deferSeveral':
+      return {
+        body: { type: ResponseType.DEFERRED_CHANNEL_MESSAGE, data: result.ephemeral ? { flags: EPHEMERAL } : {} },
+        background: background(interaction, result.work, deps, { content: SOMETHING_WRONG }, result.ephemeral),
       };
     case 'deferUpdate':
       return {
         body: { type: ResponseType.DEFERRED_UPDATE_MESSAGE },
         // The edit replaces the clicked message, so a failure must not wipe it: it is left as it was
         // (buttons included, so the click can be retried) and the clicker is told privately.
-        background: background(interaction, result.work, deps, null),
+        background: background(interaction, async () => [await result.work()], deps, null),
       };
   }
 }
@@ -111,14 +116,16 @@ function toResponse(interaction: Interaction, result: HandlerResult, deps: Route
 /** Run deferred work, then edit the original response (the reply, or the clicked message) with it. */
 function background(
   interaction: Interaction,
-  work: () => Promise<Reply>,
+  work: () => Promise<Reply[]>,
   deps: RouterDeps,
   onError: Reply | null,
+  ephemeral = false,
 ): () => Promise<void> {
   return async () => {
     let reply: Reply;
+    let more: Reply[] = [];
     try {
-      reply = await work();
+      [reply, ...more] = await work();
     } catch (err) {
       console.error(`Discord deferred interaction ${interaction.data?.name ?? interaction.data?.custom_id} failed:`, err);
       if (!onError) {
@@ -130,7 +137,12 @@ function background(
     // The ephemeral flag was fixed by the deferral; an edit cannot change it.
     const { ephemeral: _ignored, ...rest } = reply;
     void _ignored;
-    await deps.editReply(interaction.application_id, interaction.token, rest);
+    let delivered = await deps.editReply(interaction.application_id, interaction.token, rest);
+    for (const part of more) {
+      // In order, and nothing after a part that failed: a list with a hole in it reads as complete.
+      if (!delivered) return;
+      delivered = await deps.followUp(interaction.application_id, interaction.token, { ...part, ephemeral });
+    }
   };
 }
 

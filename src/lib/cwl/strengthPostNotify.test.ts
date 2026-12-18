@@ -23,11 +23,11 @@ vi.mock('@/lib/discord', () => ({
 }));
 
 import { RATING_MODEL } from './attackModel';
-import { postDailyStrength } from './strengthPostNotify';
+import { buildLatestStrengthPost, postDailyStrength } from './strengthPostNotify';
 
 const at = (iso: string) => Date.parse(iso);
 const DUE = at('2026-12-18T07:02:00Z');
-const day = (d: string, over: Record<string, unknown> = {}) => ({ day: d, model: RATING_MODEL, strength_posted_at: null, ...over });
+const day = (d: string, over: Record<string, unknown> = {}) => ({ day: d, as_of: `${d}T06:00:00.000Z`, model: RATING_MODEL, strength_posted_at: null, ...over });
 const snap = (d: string, tag: string, rank: number | null, skill: number | null) => ({ day: d, player_tag: tag, rank, skill, th_level: 18 });
 const postedAt = (d = '2026-12-18') => h.db.rows('cwl_rating_snapshot_days').find((r) => r.day === d)!.strength_posted_at;
 
@@ -111,5 +111,26 @@ describe('postDailyStrength', () => {
     h.accept = () => true;
     expect(await postDailyStrength({ now: DUE })).toBeNull();
     expect(h.sent).toHaveLength(1);
+  });
+});
+
+describe('buildLatestStrengthPost', () => {
+  it('renders the latest stored day without using up the daily post', async () => {
+    const [message] = await buildLatestStrengthPost();
+    expect(message.embeds![0].description).toContain(`<t:${at('2026-12-18T06:00:00Z') / 1000}:f>`);
+    expect(message.embeds![0].description).toContain('  1  1.550 +0.05 TH18 Ann');
+    expect(postedAt()).toBeNull();
+    expect(h.sent).toEqual([]);
+  });
+
+  it('skips a day another model computed', async () => {
+    h.db.rows('cwl_rating_snapshot_days').find((r) => r.day === '2026-12-18')!.model = 'older';
+    const [message] = await buildLatestStrengthPost();
+    expect(message.embeds![0].description).toContain('  1  1.500       TH18 Ann');
+  });
+
+  it('is empty when no day is stored', async () => {
+    h.db.tables.cwl_rating_snapshot_days = [];
+    expect(await buildLatestStrengthPost()).toEqual([]);
   });
 });
