@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Radio, AlertTriangle, Megaphone, ShieldAlert, UserPlus, Bot, CheckCircle2, XCircle } from 'lucide-react';
+import { Radio, AlertTriangle, Megaphone, ShieldAlert, UserPlus, Gauge, Bot, CheckCircle2, XCircle } from 'lucide-react';
 import { useSettingsStore, type DiscordChannelField } from '@/lib/stores/settingsStore';
 
 /**
@@ -22,6 +22,9 @@ import { useSettingsStore, type DiscordChannelField } from '@/lib/stores/setting
  * And the UNLINKED-JOIN channel (migration 036) — an alert pinging the Leadership role when a player
  * with no linked person joins a family clan. Unset, it inherits the leadership channel. A clan's own
  * join-alert channel or thread (Clans tab, migration 039) wins over it.
+ *
+ * And the STRENGTH channel (migration 058) — the family ranking, posted once a day. The one route that
+ * inherits nothing: unset, the ranking is not posted.
  *
  * Every route is a bot channel id (migration 037); the per-clan channels are set on the Clans tab.
  */
@@ -122,6 +125,16 @@ export default function DiscordRoutingCard() {
           : 'Not set — unlinked-join alerts (which ping the Leadership role) go to the clan’s join-alert channel or thread if it has one (Clans tab), else the leadership channel, else the clan’s own channel.'}
       </p>
       <ChannelIdField field="unlinkedChannelId" label="Unlinked-join channel" />
+
+      <Divider />
+
+      <SectionHeading icon={<Gauge size={16} style={{ color: 'var(--color-cta)' }} />} title="STRENGTH CHANNEL" />
+      <p className="text-muted" style={{ fontSize: '0.8rem', margin: '0 0 var(--space-md)' }}>
+        {route.strengthChannelId
+          ? 'The full strength ranking posts here once a day, at about 07:00 UTC, with each account’s change since the day before. It pings nobody.'
+          : 'Not set — the daily strength ranking is not posted. It lists every account by name, so pick a channel whose readers should see that.'}
+      </p>
+      <ChannelIdField field="strengthChannelId" label="Strength channel" />
     </div>
   );
 }

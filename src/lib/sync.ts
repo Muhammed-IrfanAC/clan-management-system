@@ -9,6 +9,7 @@ import { alertKickedArrivals } from './kicks/arrivals';
 import { alertUnlinkedArrivals, settleUnlinkedJoinAlerts } from './unlinked/joinAlert';
 import { syncTownHallRoles } from './members/thRoleSync';
 import { takeRatingSnapshot } from './cwl/ratingSnapshotSync';
+import { postDailyStrength } from './cwl/strengthPostNotify';
 import { postWeeklyStats } from './warStats/weeklyPost';
 import { refreshWarPreferences } from './cwl/warPreferenceSync';
 import { syncGroupPlayers } from './cwl/groupPlayerSync';
@@ -348,6 +349,19 @@ async function safeTakeRatingSnapshot(syncStartedAt: number) {
 }
 
 /**
+ * Post the day's strength ranking to Discord, once a day from 07:00 UTC (`cwl/strengthPostNotify.ts`).
+ * Runs after the rating snapshot it reads. Fail-safe.
+ */
+async function safePostDailyStrength(syncStartedAt: number) {
+  try {
+    return await postDailyStrength({ deadline: syncStartedAt + SYNC_DEADLINE_MS });
+  } catch (err) {
+    console.error('Daily strength post error (non-fatal):', err);
+    return null;
+  }
+}
+
+/**
  * Read the profiles of the players the other clans of our CWL groups signed up
  * (`cwl/groupPlayerSync.ts`): TH and Ranked league, what the opponent model reads their attackers by.
  * Last, with what the pass has left; due players carry over to the next sync. Fail-safe.
@@ -464,6 +478,7 @@ async function runSyncPass(clanId?: string) {
   );
   const warPreferences = await safeRefreshWarPreferences(syncStartedAt);
   const ratingSnapshot = await safeTakeRatingSnapshot(syncStartedAt);
+  const strengthPost = await safePostDailyStrength(syncStartedAt);
   const thRoles = await safeSyncTownHallRoles(syncStartedAt);
   const weeklyStats = await safePostWeeklyStats(syncStartedAt);
   const rankedAttacks = await safeSyncRankedAttacks(syncStartedAt);
@@ -477,6 +492,7 @@ async function runSyncPass(clanId?: string) {
     ...steps,
     warPreferences,
     ratingSnapshot,
+    strengthPost,
     thRoles,
     weeklyStats,
     rankedAttacks,
