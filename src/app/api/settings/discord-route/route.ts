@@ -8,7 +8,8 @@ import { botConfigured, invalidateDiscordRouteCache, normalizeChannelId } from '
  * testing-phase switch that sends every notification to one private channel instead of the per-clan
  * channels — the ANNOUNCEMENT channel (migration 029) that CWL roster posts go to, and the LEADERSHIP
  * channel (migration 035) that leadership-only alerts go to, and the UNLINKED-JOIN channel (migration
- * 036) that the unlinked-player join alert goes to. Each is a bot channel id (migration 037).
+ * 036) that the unlinked-player join alert goes to, and the STRENGTH channel (migration 058) the daily
+ * strength ranking is posted to. Each is a bot channel id (migration 037).
  *
  * A route of its own rather than the General tab's /api/settings because these keys belong to one
  * control (/api/views/settings leaves them out of the settings blob), each id must parse before it is stored —
@@ -25,6 +26,7 @@ const CHANNEL_KEYS = {
   announcementChannelId: 'discord_announcement_channel_id',
   leadershipChannelId: 'discord_leadership_channel_id',
   unlinkedChannelId: 'discord_unlinked_channel_id',
+  strengthChannelId: 'discord_strength_channel_id',
 } as const;
 
 async function readState() {
@@ -38,11 +40,13 @@ async function readState() {
     enabled: rows.get(ENABLED_KEY) === true,
     // Whether the bot can post at all here; without it nothing is sent, whatever is configured.
     botConfigured: botConfigured(),
-    // Null is a meaningful state, not an error: an unset purpose channel inherits the next step.
+    // Null is a meaningful state, not an error: an unset purpose channel inherits the next step, and an
+    // unset strength channel turns that post off.
     overrideChannelId: normalizeChannelId(str(CHANNEL_KEYS.overrideChannelId)),
     announcementChannelId: normalizeChannelId(str(CHANNEL_KEYS.announcementChannelId)),
     leadershipChannelId: normalizeChannelId(str(CHANNEL_KEYS.leadershipChannelId)),
     unlinkedChannelId: normalizeChannelId(str(CHANNEL_KEYS.unlinkedChannelId)),
+    strengthChannelId: normalizeChannelId(str(CHANNEL_KEYS.strengthChannelId)),
   };
 }
 

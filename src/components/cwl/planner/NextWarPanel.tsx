@@ -2,11 +2,11 @@
 
 import { useState } from 'react';
 import { Megaphone } from 'lucide-react';
-import { useAttackGroups, usePlan } from './usePlan';
+import { useAttackGroups, useGroupForecast, usePlan } from './usePlan';
 import LineupPostModal from './LineupPostModal';
 import { useCwlPlannerStore } from '@/lib/stores/cwlPlannerStore';
 import type { Targeting } from '@/lib/cwl/attackGroups';
-import { BENCH_REASON, pct, SLOT_REASON, TIER_COLOR, UNAVAILABLE_REASON } from './labels';
+import { BENCH_REASON, MATCHUP_COLOR, pct, SLOT_REASON, TIER_COLOR, UNAVAILABLE_REASON } from './labels';
 
 const th: React.CSSProperties = { textAlign: 'left', padding: '5px 8px', fontSize: '0.66rem', textTransform: 'uppercase', color: 'var(--color-muted)', whiteSpace: 'nowrap' };
 const td: React.CSSProperties = { padding: '5px 8px', fontSize: '0.82rem', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
@@ -29,6 +29,7 @@ export default function NextWarPanel() {
   const savingTargeting = useCwlPlannerStore((s) => s.savingTargeting);
   const setTargeting = useCwlPlannerStore((s) => s.setTargeting);
   const groups = useAttackGroups();
+  const forecast = useGroupForecast();
   const [posting, setPosting] = useState(false);
   const next = plan.rounds[0];
 
@@ -36,6 +37,8 @@ export default function NextWarPanel() {
     return <div className="card text-muted" style={{ padding: 'var(--space-md)', fontSize: '0.85rem' }}>Every war has started — nothing left to plan.</div>;
   }
   const stored = rounds.find((r) => r.round_number === next.roundNumber);
+  // The chance to win this war with this lineup, once the opponent is drawn (opponentForecast.ts).
+  const win = forecast?.nextWar?.round === next.roundNumber ? forecast.nextWar : null;
   // Under attack groups, each account's figures are the average over its group's bases.
   const groupOf = new Map(
     (groups?.groups ?? []).flatMap((g) => g.members.map((m) => [m.playerTag, { group: g, member: m }] as const)),
@@ -56,6 +59,12 @@ export default function NextWarPanel() {
             {groups && ` in groups (${next.expectedClanStars.toFixed(1)} mirror)`}
             {!next.enemyKnown && ' · scored against the clans still to face'}
           </span>
+          {win && (
+            <span style={{ fontSize: '0.75rem' }}>
+              <span style={{ color: MATCHUP_COLOR[win.label], fontWeight: 700 }}>{pct(win.pWin)} to win</span>
+              <span className="text-muted"> · {win.ours.toFixed(1)}–{win.theirs.toFixed(1)} expected</span>
+            </span>
+          )}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span className="text-muted" style={{ fontSize: '0.72rem' }}>Targets</span>
             <div style={{ display: 'inline-flex', border: '1px solid var(--color-border)', borderRadius: 8, overflow: 'hidden' }}>

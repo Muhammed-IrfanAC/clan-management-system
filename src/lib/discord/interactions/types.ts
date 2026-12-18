@@ -121,6 +121,8 @@ export type Modal = {
  *  - `reply`: answer now (within Discord's 3-second window).
  *  - `defer`: acknowledge now ("thinking…") and finish `work` in the background, editing the reply in.
  *    Anything that touches the CoC API, or might be slow on a cold start, defers.
+ *  - `deferSeveral`: `defer` for an answer too long for one message: the first is edited in, the rest
+ *    are sent after it in order, as visible as the first. `work` returns at least one.
  *  - `update`: replace the message a component was clicked on (buttons, selects).
  *  - `deferUpdate`: acknowledge a click now and replace that message with `work`'s result later —
  *    the `update` for anything that writes to the DB or posts elsewhere first.
@@ -130,6 +132,7 @@ export type Modal = {
 export type HandlerResult =
   | { kind: 'reply'; reply: Reply }
   | { kind: 'defer'; ephemeral: boolean; work: () => Promise<Reply> }
+  | { kind: 'deferSeveral'; ephemeral: boolean; work: () => Promise<Reply[]> }
   | { kind: 'update'; reply: Reply }
   | { kind: 'deferUpdate'; work: () => Promise<Reply> }
   | { kind: 'modal'; modal: Modal }

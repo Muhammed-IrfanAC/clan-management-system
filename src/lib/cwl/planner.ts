@@ -258,6 +258,15 @@ function modelFor(a: PlannerAccount): Pick<Acc, 'expect' | 'chance'> {
   };
 }
 
+/**
+ * An account's chance of tripling one base in a CWL war, exactly as the planner scores its slots: the
+ * TH it plays as (`mapBases`) and its place among that TH's bases. For the opponent forecast, which
+ * scores a planned lineup against a particular opponent's bases (opponentForecast.ts).
+ */
+export function accountTripleChance(a: PlannerAccount, enemyTh: number, baseRank: number): number {
+  return modelFor(a).chance(enemyTh, baseRank);
+}
+
 /** Average of a per-base value over the bases a slot may face; a mid base of the account's own TH when unknown. */
 function over(bases: Base[] | null, a: Acc, fn: (th: number, baseRank: number) => number): number {
   return bases ? bases.reduce((s, b) => s + fn(b.playsAs, b.rank), 0) / bases.length : fn(a.thLevel, 0);

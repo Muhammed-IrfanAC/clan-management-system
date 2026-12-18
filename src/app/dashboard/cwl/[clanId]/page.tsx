@@ -14,6 +14,7 @@ import NextWarPanel from '@/components/cwl/planner/NextWarPanel';
 import WeekGrid from '@/components/cwl/planner/WeekGrid';
 import SwapsPanel from '@/components/cwl/planner/SwapsPanel';
 import GroupsPanel from '@/components/cwl/planner/GroupsPanel';
+import OpponentsPanel from '@/components/cwl/planner/OpponentsPanel';
 
 /**
  * The per-clan CWL war planner: who plays which war this week. Everyone to 8★ first, then the most
@@ -112,6 +113,7 @@ export default function CwlClanPlannerPage({
           <NextWarPanel />
           <GroupsPanel />
           <SwapsPanel />
+          <OpponentsPanel />
           <WeekGrid />
         </>
       )}

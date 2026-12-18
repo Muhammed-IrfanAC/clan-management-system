@@ -9,7 +9,7 @@
 
 export type { ChannelPurpose, Destination, DiscordEmbed, DiscordEmbedField, DiscordMessage } from './types';
 export { normalizeChannelId, normalizeDiscordId } from './format';
-export { botConfigured, destinationForClan, invalidateDiscordRouteCache } from './routing';
+export { botConfigured, destinationForClan, invalidateDiscordRouteCache, strengthDestination } from './routing';
 export { discordIdsForAccountTags, discordUserIdForPerson } from './identity';
 export {
   discordBotRequest, editInteractionReply, postDiscordMessage, postOrEditDiscordMessage, sendDirectMessage, sendDiscordMessage, sendInteractionFollowUp,

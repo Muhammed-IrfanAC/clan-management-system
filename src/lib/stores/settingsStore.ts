@@ -23,7 +23,8 @@ export type PersonOption = {
 };
 
 // Discord channel routing (/api/settings/discord-route): the override switch, and the bot channel
-// for each route (migration 037). A null purpose channel inherits the next step of the chain.
+// for each route (migration 037). A null purpose channel inherits the next step of the chain; a null
+// strength channel (058) means the daily ranking is not posted.
 export type DiscordRoute = {
   enabled: boolean;
   // Without DISCORD_BOT_TOKEN nothing is sent, whatever is configured.
@@ -32,12 +33,13 @@ export type DiscordRoute = {
   announcementChannelId: string | null;
   leadershipChannelId: string | null;
   unlinkedChannelId: string | null;
+  strengthChannelId: string | null;
 };
 
 // A clan's two bot destinations: its notices (037) and its unlinked-join alerts (039).
 export type ClanChannelColumn = 'discord_channel_id' | 'discord_join_channel_id';
 
-export type DiscordChannelField = 'overrideChannelId' | 'announcementChannelId' | 'leadershipChannelId' | 'unlinkedChannelId';
+export type DiscordChannelField = 'overrideChannelId' | 'announcementChannelId' | 'leadershipChannelId' | 'unlinkedChannelId' | 'strengthChannelId';
 
 // One row of the bot's channel-access check (POST /api/settings/discord-route/check).
 export type DiscordChannelCheck = { label: string; channelId: string; ok: boolean; name?: string; error?: string };
@@ -153,6 +155,7 @@ const CLEARED: Record<DiscordChannelField, string> = {
   announcementChannelId: 'Announcement channel cleared — roster posts go to each clan’s channel.',
   leadershipChannelId: 'Leadership channel cleared — leadership alerts go to each clan’s channel.',
   unlinkedChannelId: 'Unlinked-join channel cleared — those alerts go to the leadership channel.',
+  strengthChannelId: 'Strength channel cleared — the daily ranking is no longer posted.',
 };
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({

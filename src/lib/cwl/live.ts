@@ -1,6 +1,15 @@
 import { supabase } from '@/lib/supabase';
 import { pollLeagueState, type KnownRound, type TaggedLeagueWar } from './api';
-import { fetchLeagueWar, UNREVEALED_WAR_TAG, type CoCLeagueWar, type CoCLeagueWarClan } from '@/lib/coc-api';
+import {
+  fetchFromCoC,
+  fetchLeagueWar,
+  UNREVEALED_WAR_TAG,
+  type CoCClan,
+  type CoCLeagueGroup,
+  type CoCLeagueWar,
+  type CoCLeagueWarClan,
+} from '@/lib/coc-api';
+import { groupWarRow } from './groupWars';
 import { buildLineup, persistWarAttacks } from '@/lib/warAttacks';
 import { parseCoCTime } from '@/lib/cocTime';
 import { notifyLineupIfRevealed, recordLineupChange } from './lineupNotify';
@@ -80,6 +89,83 @@ async function loadKnownRounds(seasonId: string, clanId: string): Promise<Map<nu
   return known;
 }
 
+/** How many of a group's wars are fetched at once: a first poll reads up to 28 (seven rounds of four). */
+const GROUP_WAR_CONCURRENCY = 6;
+
+/**
+ * Store every war of the group (`cwl_group_wars`, migration 057), the other clans' wars against each
+ * other as well as ours: what the opponent model reads a clan's offence from. Ended wars are stored
+ * once and never fetched again; the rest are re-read every poll, so a war in preparation keeps its
+ * current lineup and one at battle day its attacks so far. Fail-safe: a failed read or write only
+ * leaves the model with less to go on.
+ */
+async function ingestGroupWars(
+  seasonId: string,
+  group: CoCLeagueGroup,
+  fetchWar: (warTag: string) => Promise<CoCLeagueWar>,
+): Promise<number> {
+  const tags = group.rounds.flatMap((round, i) =>
+    round.warTags.filter((tag) => tag && tag !== UNREVEALED_WAR_TAG).map((tag) => ({ tag, round: i + 1 })),
+  );
+  if (!tags.length) return 0;
+  const { data, error } = await supabase
+    .from('cwl_group_wars')
+    .select('war_tag, state')
+    .eq('season_id', seasonId)
+    .in('war_tag', tags.map((t) => t.tag));
+  if (error) console.error('CWL group war read failed (fetching every war):', error);
+  const ended = new Set(((data as { war_tag: string; state: string }[] | null) || []).filter((r) => r.state === 'warEnded').map((r) => r.war_tag));
+  const due = tags.filter((t) => !ended.has(t.tag));
+
+  const rows: ReturnType<typeof groupWarRow>[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < due.length) {
+      const t = due[next++];
+      try {
+        rows.push(groupWarRow(seasonId, t.round, t.tag, await fetchWar(t.tag)));
+      } catch (err) {
+        console.error(`CWL group war ${t.tag} read failed (non-fatal):`, err);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: GROUP_WAR_CONCURRENCY }, worker));
+  if (!rows.length) return 0;
+  const { error: upErr } = await supabase.from('cwl_group_wars').upsert(rows, { onConflict: 'season_id,war_tag' });
+  if (upErr) {
+    console.error('CWL group wars upsert failed:', upErr);
+    return 0;
+  }
+  return rows.length;
+}
+
+/**
+ * Record the CWL league the clan plays this season in (migration 057), from its profile: it decides how
+ * many clans of the group go up and down. Read once per season, while the group is live, so it is the
+ * league the season is played in (promotion only applies once it ends). Fail-safe.
+ */
+async function recordWarLeague(seasonId: string, clanId: string, clanTag: string): Promise<void> {
+  const { data, error } = await supabase
+    .from('cwl_season_clans')
+    .select('war_league_id')
+    .eq('season_id', seasonId)
+    .eq('clan_id', clanId)
+    .maybeSingle();
+  if (error || !data || data.war_league_id != null) return;
+  try {
+    const clan = await fetchFromCoC<CoCClan>(`/clans/${encodeURIComponent(clanTag)}`);
+    if (!clan.warLeague) return;
+    const { error: upErr } = await supabase
+      .from('cwl_season_clans')
+      .update({ war_league_id: clan.warLeague.id, war_league_name: clan.warLeague.name })
+      .eq('season_id', seasonId)
+      .eq('clan_id', clanId);
+    if (upErr) console.error('CWL war league write failed (non-fatal):', upErr);
+  } catch (err) {
+    console.error(`CWL war league read failed for ${clanTag} (non-fatal):`, err);
+  }
+}
+
 /** Ingest one family clan's league state into cwl_rounds + cwl_war_members. */
 async function ingestClan(
   seasonId: string,
@@ -90,6 +176,9 @@ async function ingestClan(
   const known = await loadKnownRounds(seasonId, clanId);
   const snap = await pollLeagueState(clanTag, { known, fetchWar });
   if (!snap) return { upserted: 0, revealed: 0, signup: null }; // off-season for this clan
+
+  // The whole group's wars and the clan's league, alongside the clan's own rounds below.
+  const groupSide = Promise.all([ingestGroupWars(seasonId, snap.group, fetchWar), recordWarLeague(seasonId, clanId, clanTag)]);
 
   const warByTag = new Map(snap.wars.map((w) => [w.warTag, w] as const));
   let upserted = 0;
@@ -282,6 +371,7 @@ async function ingestClan(
       .upsert(groupRows, { onConflict: 'season_id,clan_id,opponent_tag' });
     if (groupErr) console.error('CWL group clans upsert failed:', groupErr);
   }
+  await groupSide;
   const signup: ClanSignup | null = ourGroupClan
     ? {
         clanId,

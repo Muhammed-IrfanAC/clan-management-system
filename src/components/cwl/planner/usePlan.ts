@@ -5,6 +5,7 @@ import { useCwlPlannerStore } from '@/lib/stores/cwlPlannerStore';
 import { buildPlannerInput, type PlannerSource } from '@/lib/cwl/plannerInput';
 import { planSeason, type PlannerInput, type SeasonPlan } from '@/lib/cwl/planner';
 import { nextWarGroups, type AttackGroupPlan } from '@/lib/cwl/attackGroups';
+import { forecastGroup, type GroupForecast } from '@/lib/cwl/opponentForecast';
 
 /**
  * Plan for a set of source rows, remembering the last result.
@@ -48,6 +49,17 @@ export function useAttackGroups(): AttackGroupPlan | null {
   const planned = usePlanned();
   const targeting = useCwlPlannerStore((s) => s.targeting);
   return useMemo(() => (targeting === 'groups' ? nextWarGroups(planned.input, planned.plan) : null), [planned, targeting]);
+}
+
+/**
+ * The league group played out (opponentForecast.ts): standings, each clan's chance to go up or down,
+ * and our open wars forecast from the plan — so a lineup change moves the win chance at once. Null
+ * until the group's wars are stored.
+ */
+export function useGroupForecast(): GroupForecast | null {
+  const planned = usePlanned();
+  const opponents = useCwlPlannerStore((s) => s.opponents);
+  return useMemo(() => (opponents ? forecastGroup(opponents, planned.input, planned.plan) : null), [planned, opponents]);
 }
 
 function usePlanned(): Planned {

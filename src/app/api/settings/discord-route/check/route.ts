@@ -19,6 +19,7 @@ const PURPOSE_KEYS: [string, string][] = [
   ['Announcement', 'discord_announcement_channel_id'],
   ['Leadership', 'discord_leadership_channel_id'],
   ['Unlinked-join', 'discord_unlinked_channel_id'],
+  ['Strength ranking', 'discord_strength_channel_id'],
 ];
 
 export async function POST(request: NextRequest) {

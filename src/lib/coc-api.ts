@@ -180,6 +180,10 @@ export interface CoCPlayer {
   donationsReceived: number;
   /** The in-game war opt-in toggle. Only on the per-player profile, not the clan member list. */
   warPreference?: 'in' | 'out';
+  /** Lifetime war stars. */
+  warStars?: number;
+  /** This week's Ranked tier (105000000 = unranked). */
+  leagueTier?: { id: number; name: string };
   clan?: {
     tag: string;
     name: string;
@@ -229,6 +233,8 @@ export interface CoCClan {
   isWarLogPublic: boolean;
   members: number;
   memberList: CoCClanMember[];
+  /** The clan's Clan War League (e.g. Master League I). */
+  warLeague?: { id: number; name: string };
 }
 
 // ---- Clan War League (CWL) ----
@@ -263,6 +269,8 @@ export interface CoCLeagueWarAttack {
   stars: number;
   destructionPercentage: number;
   order: number;
+  /** Seconds the attack took. */
+  duration?: number;
 }
 
 export interface CoCLeagueWarMember {

@@ -74,6 +74,31 @@ describe('routeInteraction', () => {
     expect(d.editReply).toHaveBeenCalledWith('app', 'tok', { content: 'done' });
   });
 
+  describe('a deferred reply in several parts', () => {
+    const parts = (ephemeral: boolean, over: Partial<RouterDeps> = {}) =>
+      deps({
+        commands: new Map([['long', { name: 'long', run: async () => ({ kind: 'deferSeveral', ephemeral, work: async () => [{ content: '1' }, { content: '2' }, { content: '3' }] }) }]]),
+        ...over,
+      });
+    const run = async (d: RouterDeps) => (await routeInteraction(interaction({ data: { name: 'long' } }), d)).background!();
+
+    it('edits the first in and sends the rest in order, as visible as the first', async () => {
+      const d = parts(false);
+      await run(d);
+      expect(d.editReply).toHaveBeenCalledWith('app', 'tok', { content: '1' });
+      expect(vi.mocked(d.followUp).mock.calls.map((c) => c[2])).toEqual([{ content: '2', ephemeral: false }, { content: '3', ephemeral: false }]);
+      const hidden = parts(true);
+      await run(hidden);
+      expect(vi.mocked(hidden.followUp).mock.calls[0][2]).toEqual({ content: '2', ephemeral: true });
+    });
+
+    it('stops at a part Discord did not take', async () => {
+      const d = parts(false, { followUp: vi.fn(async () => false) });
+      await run(d);
+      expect(d.followUp).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('turns a handler crash into a polite ephemeral reply', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { body } = await routeInteraction(interaction({ data: { name: 'broken' } }), deps());

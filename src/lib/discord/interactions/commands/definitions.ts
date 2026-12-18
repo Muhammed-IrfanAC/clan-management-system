@@ -42,6 +42,12 @@ export const COMMAND_DEFINITIONS = [
       { name: 'person', description: 'Whose alt it is — leave out to make a new person', type: OptionType.STRING, required: false, autocomplete: true },
     ],
   },
+  {
+    name: 'strength',
+    description: 'Leadership: post the strength ranking in this channel, for everyone to see',
+    type: 1,
+    ...GUILD_ONLY,
+  },
 ] as const;
 
 export type CommandName = (typeof COMMAND_DEFINITIONS)[number]['name'];

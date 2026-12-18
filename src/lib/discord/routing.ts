@@ -15,6 +15,9 @@
  * own unlinked-join alerts to a dedicated channel or thread (`clans.discord_join_channel_id`,
  * migration 039), which wins over the family-wide one — so each clan's joiners can be triaged apart.
  *
+ * The daily strength post has a channel of its own (`strengthDestination`, migration 058) that stands
+ * outside the chain: blank, it is off rather than inherited.
+ *
  * Webhooks (migrations 013–036) were retired once every channel moved to the bot (037, 038): a step
  * with no channel id falls through to the next, and without the bot token nothing is sent at all.
  *
@@ -59,6 +62,7 @@ type RouteConfig = {
   announcement: string | null;
   leadership: string | null;
   unlinked: string | null;
+  strength: string | null;
 };
 let routeCache: { config: RouteConfig; at: number } | null = null;
 const OVERRIDE_TTL_MS = 15_000;
@@ -69,6 +73,7 @@ export const ROUTE_SETTING_KEYS = [
   'discord_announcement_channel_id',
   'discord_leadership_channel_id',
   'discord_unlinked_channel_id',
+  'discord_strength_channel_id',
 ] as const;
 
 async function routeConfig(): Promise<RouteConfig> {
@@ -81,6 +86,7 @@ async function routeConfig(): Promise<RouteConfig> {
     announcement: null,
     leadership: null,
     unlinked: null,
+    strength: null,
   };
   try {
     const { data } = await supabase.from('settings').select('key, value').in('key', [...ROUTE_SETTING_KEYS]);
@@ -94,6 +100,7 @@ async function routeConfig(): Promise<RouteConfig> {
       announcement: hop('announcement'),
       leadership: hop('leadership'),
       unlinked: hop('unlinked'),
+      strength: hop('strength'),
     };
   } catch (err) {
     console.error('Discord routing lookup failed (falling back to normal routing):', err);
@@ -107,6 +114,14 @@ async function routeConfig(): Promise<RouteConfig> {
 export async function overrideDestination(): Promise<Destination | null> {
   const config = await routeConfig();
   return config.overrideEnabled ? pickDestination(config.override) : null;
+}
+
+/**
+ * Where the daily strength post goes, or null for off. It never falls back to another channel: the list
+ * names every account, so it goes only where leadership put it. The override still applies at send time.
+ */
+export async function strengthDestination(): Promise<Destination | null> {
+  return pickDestination((await routeConfig()).strength);
 }
 
 /** Drop the cached routing so the next send re-reads the settings rows. Called after a config write. */

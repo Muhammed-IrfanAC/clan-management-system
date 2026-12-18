@@ -8,7 +8,7 @@ vi.mock('@/lib/supabase', () => ({
   },
 }));
 
-import { destinationForClan, invalidateDiscordRouteCache, overrideDestination, pickDestination } from './routing';
+import { destinationForClan, invalidateDiscordRouteCache, overrideDestination, pickDestination, strengthDestination } from './routing';
 
 const CH = '111111111111111111';
 const CH2 = '222222222222222222';
@@ -77,6 +77,17 @@ describe('destinationForClan', () => {
     vi.stubEnv('DISCORD_DEFAULT_CHANNEL_ID', CH3);
     expect(await destinationForClan('main')).toEqual({ channelId: CH3 });
     expect(await destinationForClan(null)).toEqual({ channelId: CH3 });
+  });
+});
+
+describe('strengthDestination', () => {
+  it('is off until its own channel is set, whatever else is configured', async () => {
+    vi.stubEnv('DISCORD_DEFAULT_CHANNEL_ID', CH3);
+    setting('discord_announcement_channel_id', CH2);
+    expect(await strengthDestination()).toBeNull();
+    setting('discord_strength_channel_id', CH);
+    invalidateDiscordRouteCache();
+    expect(await strengthDestination()).toEqual({ channelId: CH });
   });
 });
 
