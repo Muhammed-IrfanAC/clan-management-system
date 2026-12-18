@@ -1,4 +1,5 @@
 import type { AccountOutlook, BenchReason, SlotReason, UnavailableReason } from '@/lib/cwl/planner';
+import type { MatchupLabel } from '@/lib/cwl/opponentForecast';
 // Strength labels are shared with the Strength page, so both describe an account the same way.
 export { TIER_COLOR, pct } from '@/components/strength/tiers';
 
@@ -44,3 +45,10 @@ export function statusColor(status: AccountOutlook['status']): string {
       return 'var(--color-muted)';
   }
 }
+
+/** How a forecast war against an opponent looks (opponentForecast.ts `matchupLabel`). */
+export const MATCHUP_COLOR: Record<MatchupLabel, string> = {
+  comfortable: 'var(--color-cta)',
+  close: 'var(--color-warning)',
+  hard: 'var(--color-danger)',
+};

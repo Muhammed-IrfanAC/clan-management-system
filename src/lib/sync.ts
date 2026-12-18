@@ -11,6 +11,7 @@ import { syncTownHallRoles } from './members/thRoleSync';
 import { takeRatingSnapshot } from './cwl/ratingSnapshotSync';
 import { postWeeklyStats } from './warStats/weeklyPost';
 import { refreshWarPreferences } from './cwl/warPreferenceSync';
+import { syncGroupPlayers } from './cwl/groupPlayerSync';
 import { syncRankedAttacks } from './ranked/attackSync';
 import { syncLeagueWeeks } from './ranked/leagueSync';
 import type { ClanArrival } from './kicks/watch';
@@ -346,6 +347,20 @@ async function safeTakeRatingSnapshot(syncStartedAt: number) {
   }
 }
 
+/**
+ * Read the profiles of the players the other clans of our CWL groups signed up
+ * (`cwl/groupPlayerSync.ts`): TH and Ranked league, what the opponent model reads their attackers by.
+ * Last, with what the pass has left; due players carry over to the next sync. Fail-safe.
+ */
+async function safeSyncGroupPlayers(syncStartedAt: number) {
+  try {
+    return await syncGroupPlayers({ deadline: syncStartedAt + SYNC_DEADLINE_MS });
+  } catch (err) {
+    console.error('CWL group player sync error (non-fatal):', err);
+    return null;
+  }
+}
+
 async function safeSyncTownHallRoles(syncStartedAt: number) {
   try {
     return await syncTownHallRoles({ deadline: syncStartedAt + SYNC_DEADLINE_MS });
@@ -453,6 +468,7 @@ async function runSyncPass(clanId?: string) {
   const weeklyStats = await safePostWeeklyStats(syncStartedAt);
   const rankedAttacks = await safeSyncRankedAttacks(syncStartedAt);
   const leagueWeeks = await safeSyncLeagueWeeks(syncStartedAt);
+  const groupPlayers = await safeSyncGroupPlayers(syncStartedAt);
 
   return {
     success: true,
@@ -465,5 +481,6 @@ async function runSyncPass(clanId?: string) {
     weeklyStats,
     rankedAttacks,
     leagueWeeks,
+    groupPlayers,
   };
 }

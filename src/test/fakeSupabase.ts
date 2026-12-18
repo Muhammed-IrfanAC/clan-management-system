@@ -5,11 +5,13 @@
  *
  * It implements the slice of the PostgREST query builder the app actually uses — select / insert /
  * upsert / update / delete, the common filters, single / maybeSingle, order / limit, count — and
- * two things a real database gives you that a hand-rolled mock usually doesn't:
+ * three things a real database gives you that a hand-rolled mock usually doesn't:
  *
  *  - **Foreign keys** with ON DELETE rules (`restrict` | `cascade` | `set null`). A statement that
  *    violates one fails as a whole, exactly like Postgres, which is what makes a batched
  *    `delete().in(...)` die on a single referenced row.
+ *  - **The row cap** (`maxRows`, PostgREST's `max_rows`): a select returns at most 1000 rows and says
+ *    nothing about the rest, so a read that should page but does not comes back short here too.
  *  - **Fault injection** (`db.failNext` / `db.failWhen`) so a test can make one specific read or
  *    write error out and assert what the caller does with the `{ data: null, error }` it gets back.
  *
@@ -57,6 +59,8 @@ export class FakeDb {
   foreignKeys: ForeignKey[] = [];
   faults: Fault[] = [];
   log: LogEntry[] = [];
+  /** The most rows one select returns, as on the hosted project (PostgREST `max_rows`). */
+  maxRows = 1000;
   private seq = 0;
 
   constructor(opts: { primaryKeys?: Record<string, string>; foreignKeys?: ForeignKey[]; defaults?: Record<string, () => Row> } = {}) {
@@ -249,6 +253,7 @@ class QueryBuilder implements PromiseLike<{ data: any; error: DbError | null; co
     }
     if (this.rangeFrom != null) out = out.slice(this.rangeFrom);
     if (this.limitN != null) out = out.slice(0, this.limitN);
+    if (this.op === 'select') out = out.slice(0, this.db.maxRows);
     const data = this.project(out);
     const countField = this.countMode ? { count: count ?? rows.length } : {};
     if (this.head) return { data: null, error: null, ...countField };

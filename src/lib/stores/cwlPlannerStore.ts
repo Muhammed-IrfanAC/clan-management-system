@@ -18,6 +18,7 @@ import type { FlagRow, OverrideRow, PlannerData, PlannerMember, PlannerRound } f
 
 import type { LineupPostPreview } from '@/lib/cwl/nextLineupPostNotify';
 import type { IngamePreview } from '@/lib/cwl/ingamePostNotify';
+import type { OpponentData } from '@/lib/cwl/opponentLoad';
 
 export type { FlagRow, OverrideRow, PlannerMember, PlannerRound };
 
@@ -47,6 +48,8 @@ interface PlannerState {
   ratingsAsOf: string | null;
   /** How the clan assigns targets this season: mirror hits or groups of five (attackGroups.ts). */
   targeting: Targeting;
+  /** The league group's wars read through the opponent model (opponentLoad.ts); null before any is stored. */
+  opponents: OpponentData | null;
 
   loading: boolean;
   savingTargeting: boolean;
@@ -106,6 +109,7 @@ export const useCwlPlannerStore = create<PlannerState>((set, get) => ({
   ranking: undefined,
   ratingsAsOf: null,
   targeting: 'mirror',
+  opponents: null,
   loading: true,
   savingTargeting: false,
   savingOverrideKey: null,
@@ -130,8 +134,8 @@ export const useCwlPlannerStore = create<PlannerState>((set, get) => ({
     set({ loading: true, seasonId, clanId });
     try {
       const params = new URLSearchParams({ season: seasonId, clan: clanId });
-      const data = (await getJson(`/api/views/cwl/planner?${params}`)) as Omit<PlannerData, 'optedOut'> & { optedOut: string[] };
-      set({ ...data, optedOut: new Set(data.optedOut), loading: false });
+      const data = (await getJson(`/api/views/cwl/planner?${params}`)) as Omit<PlannerData, 'optedOut'> & { optedOut: string[]; opponents: OpponentData | null };
+      set({ ...data, optedOut: new Set(data.optedOut), opponents: data.opponents ?? null, loading: false });
     } catch (err) {
       console.error('CWL planner load error:', err);
       set({ loading: false, toast: { message: 'Failed to load the planner', type: 'error' } });
